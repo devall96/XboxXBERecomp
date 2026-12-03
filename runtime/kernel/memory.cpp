@@ -15,6 +15,10 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 
 namespace mem {
 
@@ -62,6 +66,43 @@ bool Init() {
     LOGI("memory: guest space at %p", static_cast<void*>(g_base));
     return true;
 }
+#elif defined(__APPLE__)
+// Host pages are 16 KB on Apple Silicon, the guest's 4 KB: Commit and Decommit below round to them.
+static uint32_t g_host_page = 0x4000;
+
+// The 4 GB reserved without access (VM_FLAGS_FIXED fails rather than replacing, as MAP_FIXED_NOREPLACE does on
+// Linux); the physical memory is the 0x80000000 window, shared into 0xF0000000 with mach_vm_remap. Both windows are
+// 16 KB aligned and their size a multiple of it. A fixed base keeps crash logs comparable between runs; arm64 macOS
+// refuses fixed addresses below 0x7000000000 (the dyld shared cache and what the system keeps there), and its own
+// allocations start at 0x7000000000, so the hints sit above that.
+bool Init() {
+    g_host_page = uint32_t(vm_page_size);
+    const uint64_t size = 1ull << 32;
+    const mach_port_t task = mach_task_self();
+    for (uint64_t hint : {0x8000000000ull, 0x9000000000ull, 0xA000000000ull, 0ull}) {
+        mach_vm_address_t a = hint;
+        if (mach_vm_allocate(task, &a, size, hint ? VM_FLAGS_FIXED : VM_FLAGS_ANYWHERE) != KERN_SUCCESS) continue;
+        auto* b = reinterpret_cast<uint8_t*>(a);
+        mach_vm_address_t wc = a + kWriteCombineBase;
+        vm_prot_t cur = 0, max = 0;
+        bool ok = mprotect(b, size, PROT_NONE) == 0 &&
+                  mprotect(b + kContiguousBase, kPhysicalSize, PROT_READ | PROT_WRITE) == 0 &&
+                  mach_vm_remap(task, &wc, kPhysicalSize, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, task,
+                                a + kContiguousBase, FALSE, &cur, &max, VM_INHERIT_NONE) == KERN_SUCCESS &&
+                  wc == a + kWriteCombineBase;
+        if (ok) {
+            g_base = b;
+            break;
+        }
+        mach_vm_deallocate(task, a, size);
+    }
+    if (!g_base) {
+        LOGE("memory: could not reserve the 4 GB guest space");
+        return false;
+    }
+    LOGI("memory: guest space at %p, %u KB host pages", static_cast<void*>(g_base), g_host_page >> 10);
+    return true;
+}
 #else
 // The 4 GB reserved without access or backing; the physical memory a shared file (memfd) mapped into both windows.
 bool Init() {
@@ -107,6 +148,11 @@ bool Commit(uint32_t va, uint32_t size) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
 #ifdef _WIN32
     bool ok = VirtualAlloc(g_base + first, size_t(end - first), MEM_COMMIT, PAGE_READWRITE) != nullptr;
+#elif defined(__APPLE__)
+    // whole host pages: their other guest pages become accessible too, g_committed still says what is committed
+    uint64_t host_first = first & ~uint64_t(g_host_page - 1);
+    uint64_t host_end = (end + g_host_page - 1) & ~uint64_t(g_host_page - 1);
+    bool ok = mprotect(g_base + host_first, size_t(host_end - host_first), PROT_READ | PROT_WRITE) == 0;
 #else
     bool ok = mprotect(g_base + first, size_t(end - first), PROT_READ | PROT_WRITE) == 0;
 #endif
@@ -125,6 +171,35 @@ void Decommit(uint32_t va, uint32_t size) {
     std::lock_guard<std::recursive_mutex> lock(g_lock);
 #ifdef _WIN32
     VirtualFree(g_base + first, size_t(end - first), MEM_DECOMMIT);
+#elif defined(__APPLE__)
+    // A host page goes (a fresh mapping, without access) once none of its guest pages is committed; a guest page
+    // decommitted inside a host page that stays is zeroed, so committed again it reads zero as on Windows.
+    const uint64_t hp = g_host_page;
+    uint64_t run = 0, run_end = 0;  // host pages to drop, merged into one mmap
+    auto drop = [&] {
+        if (run_end > run)
+            mmap(g_base + run, size_t(run_end - run), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        run = run_end = 0;
+    };
+    for (uint64_t h = first & ~(hp - 1); h < end; h += hp) {
+        uint64_t lo = std::max<uint64_t>(h, first), hi = std::min<uint64_t>(h + hp, end);
+        bool was[16] = {};  // (host pages up to 64 KB)
+        for (uint64_t p = lo; p < hi; p += kPage) {
+            was[(p - h) / kPage] = g_committed[size_t(p >> 12)] != 0;
+            g_committed[size_t(p >> 12)] = 0;
+        }
+        bool any = false;
+        for (uint64_t p = h; p < h + hp; p += kPage) any = any || g_committed[size_t(p >> 12)];
+        if (!any) {
+            if (run_end != h) drop(), run = h;
+            run_end = h + hp;
+            continue;
+        }
+        drop();
+        for (uint64_t p = lo; p < hi; p += kPage)
+            if (was[(p - h) / kPage]) std::memset(g_base + p, 0, kPage);
+    }
+    drop();
 #else
     // a fresh mapping drops the pages: committed again they read zero, as on Windows
     mmap(g_base + first, size_t(end - first), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED, -1, 0);
