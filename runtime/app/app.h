@@ -118,6 +118,11 @@ bool InAppBundle();  // running as <name>.app/Contents/MacOS/<exe>
 #endif
 // what the program brings besides the exe (fonts, the splash): the exe's folder, an .app's Contents/Resources
 std::filesystem::path ResourceDir();
+#ifdef __APPLE__
+// the Vulkan loader: the app's own (Contents/Frameworks, with MoltenVK's manifest in Contents/Resources/vulkan), one
+// beside the exe, else (a development build) Homebrew's; empty when there is none
+std::filesystem::path VulkanLoader();
+#endif
 // the console's hard disk: save_folder, else hdd (hddN for --instance N) beside the exe (saves.cpp)
 std::filesystem::path HardDisk();
 // at start, before boot: the saves copied to "save backups\<date time>" beside the disk, save_backups kept

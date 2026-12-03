@@ -1088,6 +1088,41 @@ std::string ReversedDepthHlsl(std::string s) {
 }
 
 // a point covers its console pixel, several host pixels on an upscaled target: drawn as a quad of that size
+std::string PointExpandHlsl(std::string s, bool sprite) {
+    size_t entry = s.find("VOut main(");
+    if (entry == std::string::npos) return s;
+    size_t open = entry + std::strlen("VOut main("), close = s.find(')', open);
+    std::string params = s.substr(open, close - open);  // "VIn i" or "VRaw ri"
+    std::string arg = params.substr(params.rfind(' ') + 1);
+    s.replace(entry, std::strlen("VOut main("), "VOut vs_point(");
+    // a shader without inputs counts its vertices: the point's is now the instance's
+    size_t id = s.find("uint id : SV_VertexID;");
+    if (id != std::string::npos) s.replace(id, std::strlen("uint id : SV_VertexID;"), "uint id : SV_InstanceID;");
+    s += "static const uint kPointCorner[6] = {0, 1, 2, 2, 1, 3};\n";
+    s += "VOut main(" + params + ", uint point_vertex : SV_VertexID) {\n";
+    s += "    VOut o = vs_point(" + arg + ");\n";
+    s += "    uint c = kPointCorner[point_vertex];\n";
+    if (sprite)
+        s += R"(    float2 half_size = o.tc3.x * o.pos.w / surf.xy;
+    float2 corner = float2(c & 1, c >> 1);
+    o.pos.x += (corner.x * 2 - 1) * half_size.x;
+    o.pos.y -= (corner.y * 2 - 1) * half_size.y;
+    o.tc0 = float4(corner, 0, 1);
+    o.tc3 = o.tc0;
+    return o;
+}
+)";
+    else
+        s += R"(    float2 half_pixel = o.pos.w / surf.xy;
+    float2 back = (0.5 - 1e-3) * 2 * half_pixel / surf.w;
+    o.pos.x += (c & 1) ? half_pixel.x : -half_pixel.x - back.x;
+    o.pos.y += (c & 2) ? -half_pixel.y : half_pixel.y + back.y;
+    return o;
+}
+)";
+    return s;
+}
+
 std::string PointHlsl() {
     return Common() + R"(
 [maxvertexcount(4)]

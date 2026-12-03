@@ -27,6 +27,7 @@
 #include <unistd.h>
 #endif
 #ifdef __APPLE__
+#include <dlfcn.h>
 #include <pthread/qos.h>
 #endif
 
@@ -940,6 +941,8 @@ private:
     VkSemaphore timeline_ = VK_NULL_HANDLE;
     uint64_t timeline_value_ = 0;
     VkPhysicalDeviceProperties props_{};
+    bool moltenvk_ = false;  // Vulkan over Metal (macOS): what it lacks or does differently is worked around
+    bool has_gs_ = true;     // geometry shaders (not on MoltenVK): else points are drawn as instanced quads
     VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
     VkPipelineLayout layout_ = VK_NULL_HANDLE;
     VkPipelineCache pcache_ = VK_NULL_HANDLE;
@@ -1078,13 +1081,53 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     return true;
 }
 
+#ifdef __APPLE__
+// the Vulkan loader app::VulkanLoader finds (volk looks by name only); MoltenVK reads its settings when it loads
+bool LoadVulkan() {
+    // MoltenVK builds Metal pipelines on several threads (macOS 13.3+); the player's own setting wins
+    setenv("MVK_CONFIG_SHOULD_MAXIMIZE_CONCURRENT_COMPILATION", "1", 0);
+    std::filesystem::path path = app::VulkanLoader();
+    void* loader = path.empty() ? nullptr : dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    auto get = loader ? reinterpret_cast<PFN_vkGetInstanceProcAddr>(dlsym(loader, "vkGetInstanceProcAddr")) : nullptr;
+    if (!get) {
+        LOGE("vulkan: no Vulkan loader (%s)", path.empty() ? "none found" : dlerror());
+        return false;
+    }
+    LOGI("vulkan: loader %s", path.c_str());
+    volkInitializeCustom(get);
+    return true;
+}
+
+// an instance extension the loader offers
+bool HasInstanceExtension(const char* name) {
+    uint32_t n = 0;
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
+    std::vector<VkExtensionProperties> all(n);
+    vkEnumerateInstanceExtensionProperties(nullptr, &n, all.data());
+    for (const auto& e : all)
+        if (!std::strcmp(e.extensionName, name)) return true;
+    return false;
+}
+#else
+bool LoadVulkan() { return volkInitialize() == VK_SUCCESS; }
+#endif
+
 bool VulkanBackend::CreateInstance() {
-    if (volkInitialize() != VK_SUCCESS) {
+    if (!LoadVulkan()) {
         LOGE("vulkan: no Vulkan loader on this system");
         return false;
     }
     std::vector<const char*> ext = SurfaceExtensions();
     if (ext.empty()) return false;
+    VkInstanceCreateFlags flags = 0;
+#ifdef __APPLE__
+    // MoltenVK is a portability driver (Vulkan over Metal, not all of Vulkan): the loader lists it only when asked.
+    // Apple only: on Windows the same request also brings in layered drivers such as Dozen.
+    if (HasInstanceExtension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        ext.push_back(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+        flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
+#endif
     std::vector<const char*> layers;
     if (std::getenv("XBE_VULKAN_DEBUG")) layers.push_back("VK_LAYER_KHRONOS_validation");
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
@@ -1093,6 +1136,7 @@ bool VulkanBackend::CreateInstance() {
     ai.pEngineName = "XboxXBERecomp";
     ai.apiVersion = VK_API_VERSION_1_3;
     VkInstanceCreateInfo ci{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ci.flags = flags;
     ci.pApplicationInfo = &ai;
     ci.enabledExtensionCount = uint32_t(ext.size());
     ci.ppEnabledExtensionNames = ext.data();
@@ -1168,8 +1212,25 @@ bool VulkanBackend::CreateDevice() {
     qi.queueFamilyIndex = family_;
     qi.queueCount = 1;
     qi.pQueuePriorities = &prio;
-    const char* ext[] = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
-                         VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME};
+    std::vector<const char*> ext = {VK_KHR_SWAPCHAIN_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME,
+                                    VK_KHR_DYNAMIC_RENDERING_EXTENSION_NAME};
+#ifdef __APPLE__
+    {
+        // a portability driver (MoltenVK) names what it leaves out of Vulkan in this extension, which must then be on
+        uint32_t en = 0;
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &en, nullptr);
+        std::vector<VkExtensionProperties> all(en);
+        vkEnumerateDeviceExtensionProperties(phys_, nullptr, &en, all.data());
+        for (const auto& e : all)
+            if (!std::strcmp(e.extensionName, "VK_KHR_portability_subset")) ext.push_back("VK_KHR_portability_subset");
+        VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+        VkPhysicalDeviceProperties2 p2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2};
+        p2.pNext = &driver;
+        vkGetPhysicalDeviceProperties2(phys_, &p2);
+        moltenvk_ = driver.driverID == VK_DRIVER_ID_MOLTENVK;
+        LOGR("Vulkan driver: %s %s", driver.driverName, driver.driverInfo);
+    }
+#endif
     VkPhysicalDeviceFeatures supported{};
     vkGetPhysicalDeviceFeatures(phys_, &supported);
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES};
@@ -1182,6 +1243,8 @@ bool VulkanBackend::CreateDevice() {
     VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2};
     f2.pNext = &f12;
     f2.features.geometryShader = supported.geometryShader;
+    has_gs_ = supported.geometryShader;
+    if (!has_gs_) LOGI("vulkan: no geometry shaders, points drawn as instanced quads");
     f2.features.samplerAnisotropy = supported.samplerAnisotropy;
     f2.features.fillModeNonSolid = supported.fillModeNonSolid;
     f2.features.textureCompressionBC = supported.textureCompressionBC;
@@ -1191,8 +1254,8 @@ bool VulkanBackend::CreateDevice() {
     ci.pNext = &f2;
     ci.queueCreateInfoCount = 1;
     ci.pQueueCreateInfos = &qi;
-    ci.enabledExtensionCount = uint32_t(std::size(ext));
-    ci.ppEnabledExtensionNames = ext;
+    ci.enabledExtensionCount = uint32_t(ext.size());
+    ci.ppEnabledExtensionNames = ext.data();
     if (vkCreateDevice(phys_, &ci, nullptr, &dev_) != VK_SUCCESS) {
         LOGE("vulkan: no device (Vulkan 1.3 with push descriptors and dynamic rendering)");
         return false;
@@ -1231,8 +1294,15 @@ bool VulkanBackend::CreateDevice() {
 VkPresentModeKHR WantedMode(const std::vector<VkPresentModeKHR>& have) {
     auto has = [&](VkPresentModeKHR m) { return std::find(have.begin(), have.end(), m) != have.end(); };
     switch (app::Get().vsync_mode) {
+#ifdef __APPLE__
+        // macOS gives a game's window no variable refresh: VRR is On there (MoltenVK's IMMEDIATE tears and judders)
+        case app::VSync::Vrr:
+            break;
+        case app::VSync::Off:
+#else
         case app::VSync::Off:
         case app::VSync::Vrr:
+#endif
             if (has(VK_PRESENT_MODE_IMMEDIATE_KHR)) return VK_PRESENT_MODE_IMMEDIATE_KHR;
             if (has(VK_PRESENT_MODE_MAILBOX_KHR)) return VK_PRESENT_MODE_MAILBOX_KHR;
             break;
@@ -1276,6 +1346,9 @@ bool VulkanBackend::CreateSwapchain() {
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface_;
     ci.minImageCount = std::max(caps.minImageCount, uint32_t(kFrames));
+    // MoltenVK has no MAILBOX: Fast is FIFO with the fewest images, in sync and with the least delay
+    if (moltenvk_ && app::Get().vsync_mode == app::VSync::Fast && swap_mode_ == VK_PRESENT_MODE_FIFO_KHR)
+        ci.minImageCount = caps.minImageCount;
     if (caps.maxImageCount) ci.minImageCount = std::min(ci.minImageCount, caps.maxImageCount);
     ci.imageFormat = fmt.format;
     ci.imageColorSpace = fmt.colorSpace;
@@ -2202,24 +2275,29 @@ VkPipeline VulkanBackend::MakePipeline(const PsoKey& k, VkShaderModule vs, VkSha
         na++;
         used_buffers |= 1u << buffer;
     }
+    // a point drawn as an instanced quad (no geometry shaders) reads its vertex once per instance
+    bool expand = k.topo == uint32_t(Topology::Points) && !has_gs_;
     for (uint32_t b = 0; b < 16; b++)
-        if (used_buffers >> b & 1) bindings[nb++] = {b, 0, VK_VERTEX_INPUT_RATE_VERTEX};
+        if (used_buffers >> b & 1)
+            bindings[nb++] = {b, 0, expand ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX};
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     vi.vertexBindingDescriptionCount = nb;
     vi.pVertexBindingDescriptions = bindings;
     vi.vertexAttributeDescriptionCount = na;
     vi.pVertexAttributeDescriptions = attrs;
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
-    ia.topology = k.topo == uint32_t(Topology::Points)  ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
+    ia.topology = expand                                ? VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST
+                  : k.topo == uint32_t(Topology::Points)  ? VK_PRIMITIVE_TOPOLOGY_POINT_LIST
                   : k.topo == uint32_t(Topology::Lines) ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
                                                         : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
     VkPipelineViewportStateCreateInfo vp{VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
     vp.viewportCount = vp.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo rs{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    rs.polygonMode = k.fill == kFillWireframe && !gs ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
-    rs.cullMode = k.cull && !gs ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
+    bool quads = gs || expand;  // points as quads: never culled or drawn as lines
+    rs.polygonMode = k.fill == kFillWireframe && !quads ? VK_POLYGON_MODE_LINE : VK_POLYGON_MODE_FILL;
+    rs.cullMode = k.cull && !quads ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     // D3D's front faces are clockwise on screen; the negative viewport height keeps the winding as D3D sees it
-    rs.frontFace = k.ccw && !gs ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
+    rs.frontFace = k.ccw && !quads ? VK_FRONT_FACE_COUNTER_CLOCKWISE : VK_FRONT_FACE_CLOCKWISE;
     rs.depthBiasEnable = k.zslope != 0 || k.zbias != 0;
     rs.depthBiasConstantFactor = float(k.zbias);
     rs.depthBiasSlopeFactor = k.zslope;
@@ -2290,7 +2368,7 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
         }
     }
     VkShaderModule gs = VK_NULL_HANDLE;
-    if (k.topo == uint32_t(Topology::Points)) {
+    if (k.topo == uint32_t(Topology::Points) && has_gs_) {
         uint64_t hash;
         gs = Compile(k.sprite ? SpriteHlsl() : PointHlsl(), "main", "gs_5_0", hash);
     }
@@ -2907,6 +2985,7 @@ void VulkanBackend::EnsureVertexShader(const State& s, const Assembled& a, DrawS
         return;
     }
     std::string src = ReversedDepthHlsl(VertexHlsl(s, a, sh));
+    if (a.topology == Topology::Points && !has_gs_) src = PointExpandHlsl(std::move(src), sh.sprite);
     sh.vs_code = Compile(sh.quad ? QuadHlsl(std::move(src)) : src, "main", "vs_5_0", sh.vh);
     shader_src_[sh.vkey] = sh.vh;
 }
@@ -3414,8 +3493,24 @@ VkPrimitiveTopology PrimitiveTopology(const Assembled& a) {
 void VulkanBackend::DrawGeometry(const Assembled& a) {
     VkBuffer bufs[16];
     VkDeviceSize offs[16], strides[16];
-    for (uint32_t i = 0; i < a.buffer_count; i++) {
+    // points without geometry shaders: an instance of 6 vertices each, read in draw order (an indexed list gathered)
+    bool expand = a.topology == Topology::Points && !has_gs_;
+    std::array<std::vector<uint8_t>, 16> gathered;
+    uint32_t points = a.index_count ? a.index_count : a.draw_count;
+    for (uint32_t i = 0; expand && a.index_count && i < a.buffer_count; i++) {
         const VertexBuffer& b = a.buffers[i];
+        if (!b.stride) continue;
+        gathered[i].resize(size_t(points) * b.stride);
+        for (uint32_t k = 0; k < points; k++) {
+            uint32_t at = a.index16 ? static_cast<const uint16_t*>(a.index_src)[k]
+                                    : static_cast<const uint32_t*>(a.index_src)[k];
+            size_t from = size_t(int64_t(at) + a.base_vertex) * b.stride;
+            if (from + b.stride <= b.bytes) std::memcpy(&gathered[i][size_t(k) * b.stride], b.src + from, b.stride);
+        }
+    }
+    for (uint32_t i = 0; i < a.buffer_count; i++) {
+        VertexBuffer b = a.buffers[i];
+        if (!gathered[i].empty()) b = {gathered[i].data(), uint32_t(gathered[i].size()), b.stride};
         Alloc vb = Upload(std::max<uint32_t>(b.bytes, 4), 16);
         if (b.bytes) std::memcpy(vb.cpu, b.src, b.bytes);
         bufs[i] = vb.buf;
@@ -3423,6 +3518,11 @@ void VulkanBackend::DrawGeometry(const Assembled& a) {
         strides[i] = b.stride;
     }
     if (a.buffer_count) vkCmdBindVertexBuffers2(cb_, 0, a.buffer_count, bufs, offs, nullptr, strides);
+    if (expand) {
+        vkCmdSetPrimitiveTopology(cb_, VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST);
+        vkCmdDraw(cb_, 6, points, 0, 0);
+        return;
+    }
     vkCmdSetPrimitiveTopology(cb_, PrimitiveTopology(a));
     if (a.index_count) {
         uint32_t ibytes = a.index_count * (a.index16 ? 2 : 4);

@@ -254,6 +254,10 @@ int main(int argc, char** argv) {
     if (!app::FindGame(game)) return app::GameError();
     if (!app::PrepareGameCode(game)) return app::GameCodeError();
 
+#ifdef __APPLE__
+    // SDL looks for the Vulkan loader by name only, which finds neither the app's nor Homebrew's
+    if (auto loader = app::VulkanLoader(); !loader.empty()) SDL_SetHint(SDL_HINT_VULKAN_LIBRARY, loader.c_str());
+#endif
     bool splash = app::OpenSplash(), handover = app::StartHandover();
     std::string title = platform::Utf8(app::kGame.title);
     if (app::Instance()) title += " [" + std::to_string(app::Instance()) + "]";

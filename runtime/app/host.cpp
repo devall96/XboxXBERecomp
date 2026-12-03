@@ -162,6 +162,16 @@ std::filesystem::path CacheDir() {
     return dir;
 }
 std::filesystem::path ResourceDir() { return InAppBundle() ? ExeDir().parent_path() / "Resources" : ExeDir(); }
+
+std::filesystem::path VulkanLoader() {
+    const std::filesystem::path places[] = {ExeDir().parent_path() / "Frameworks", ExeDir(), "/opt/homebrew/lib",
+                                            "/usr/local/lib"};
+    for (const auto& dir : places) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(dir / "libvulkan.1.dylib", ec)) return dir / "libvulkan.1.dylib";
+    }
+    return {};
+}
 #else
 std::filesystem::path CacheDir() { return DataDir() / "cache"; }
 std::filesystem::path ResourceDir() { return ExeDir(); }
@@ -212,15 +222,24 @@ void Pace() {
     uint32_t cap = Get().fps_cap;
     if (cap == kFpsCapRefresh) cap = RefreshRate();
     // VRR: under the refresh rate, so frames stay inside the display's variable range instead of meeting its ceiling
+    // (not on macOS: a game's window gets no variable refresh there, and 57 at 60 Hz repeats a frame every 20)
+#ifndef __APPLE__
     constexpr uint32_t kVrrMargin = 3;
     if (Get().vsync_mode == VSync::Vrr) {
         uint32_t hz = RefreshRate();
         if (hz > kVrrMargin * 10 && (!cap || cap > hz - kVrrMargin)) cap = hz - kVrrMargin;
     }
+#endif
     // VSync On or Adaptive with a cap at (or over) the refresh rate: the refresh paces the frames. A timer at the
     // rounded rate (144 against a 143.9 or 144.1 Hz screen) drifts against it and every few seconds misses a refresh,
     // a held frame on On and a tear on Adaptive
+    // (macOS: VRR is On there, see above)
+#ifdef __APPLE__
+    if (cap && (Get().vsync_mode == VSync::On || Get().vsync_mode == VSync::Adaptive ||
+                Get().vsync_mode == VSync::Vrr)) {
+#else
     if (cap && (Get().vsync_mode == VSync::On || Get().vsync_mode == VSync::Adaptive)) {
+#endif
         uint32_t hz = RefreshRate();
         if (hz && cap + 1 >= hz) cap = 0;
     }

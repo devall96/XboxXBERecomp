@@ -62,6 +62,9 @@ std::string QuadHlsl(std::string s);
 std::string ReversedDepthHlsl(std::string s);
 // the geometry shader that draws a point as its console pixel
 std::string PointHlsl();
+// without geometry shaders (MoltenVK): the vertex shader draws each point as an instance of two triangles, its corner
+// from SV_VertexID, as PointHlsl (or, for point sprites, SpriteHlsl) would have placed it
+std::string PointExpandHlsl(std::string s, bool sprite);
 
 // HLSL a backend extension adds; the defaults write the console path
 struct ShaderHooks {
