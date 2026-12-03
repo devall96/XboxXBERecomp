@@ -39,13 +39,10 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 #define X86_HOST_API __attribute__((visibility("default")))
 #define X86_HOST_EXPORT __attribute__((visibility("default")))
 #if defined(X86_GAME_CODE) && defined(__APPLE__)
-// Mach-O has no aliases: the name is a weak definition that tail calls the body
-#define X86_WEAK_FUNC(name, impl)                                                                 \
-    extern "C" void impl(X86Context& __restrict, uint8_t*);                                       \
-    extern "C" __attribute__((weak, visibility("default"))) void name(X86Context& __restrict ctx, \
-                                                                      uint8_t* base) {            \
-        [[clang::musttail]] return impl(ctx, base);                                               \
-    }
+// Mach-O: no alias attribute, and a weak definition binds the library's own calls to itself. The link resolves the
+// names instead, as /alternatename does on Windows: one the executable exports stays undefined here and binds to it
+// when the library is loaded; every other name is a linker alias of its body (aliases.txt, app/game_code.cpp).
+#define X86_WEAK_FUNC(name, impl)
 #elif defined(X86_GAME_CODE)
 #define X86_WEAK_FUNC(name, impl)     extern "C" __attribute__((weak, alias(#impl), visibility("default"))) void name(X86Context& __restrict, uint8_t*);
 #endif
@@ -54,6 +51,15 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 #define X86_FUNC(name) extern "C" X86_HOST_EXPORT void name(X86Context& __restrict ctx, uint8_t* base)
 #if defined(_WIN32) || defined(X86_GAME_CODE)
 #define X86_EXTERN_FUNC(name) extern "C" void name(X86Context& __restrict ctx, uint8_t* base)
+#elif defined(__APPLE__)
+// dyld binds every reference when the executable starts, before the library exists, and never again: a reference
+// into the library is looked up in it at its first call (cpu/dispatch.cpp)
+X86Func* x86_library_func(const char* name);
+#define X86_EXTERN_FUNC(name)                                                                     \
+    [[maybe_unused]] static void name(X86Context& __restrict ctx, uint8_t* base) {                \
+        static X86Func* const fn = x86_library_func(#name);                                       \
+        fn(ctx, base);                                                                            \
+    }
 #else
 // the executable's references into the library are weak: they stay unbound until the library is loaded and bind at
 // their first call (the executable links with -z lazy), as a delay loaded DLL import does

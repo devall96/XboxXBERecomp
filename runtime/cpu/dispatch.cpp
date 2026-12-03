@@ -76,6 +76,17 @@ namespace dispatch {
 using Module = HMODULE;
 Module Open(const std::filesystem::path& dll) { return LoadLibraryW(dll.c_str()); }
 const void* Symbol(Module m, const char* name) { return reinterpret_cast<const void*>(GetProcAddress(m, name)); }
+#elif defined(__APPLE__)
+// What the library calls of the executable (the runtime, overrides) binds when it is loaded; the executable's own
+// references into it go through x86_library_func
+using Module = void*;
+static Module g_module = nullptr;
+Module Open(const std::filesystem::path& lib) {
+    g_module = dlopen(lib.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!g_module) LOGE("dispatch: %s", dlerror());
+    return g_module;
+}
+const void* Symbol(Module m, const char* name) { return dlsym(m, name); }
 #else
 // RTLD_GLOBAL: the executable's weak references to recompiled bodies (X86_EXTERN_FUNC) bind to this library at their
 // first call
@@ -107,6 +118,20 @@ bool Load(const std::filesystem::path& dll) {
     g_entry = *entry;
     return true;
 }
+
+#ifdef __APPLE__
+}  // namespace dispatch
+// X86_EXTERN_FUNC in the executable: a recompiled body, from the loaded library
+X86Func* x86_library_func(const char* name) {
+    auto* fn = reinterpret_cast<X86Func*>(const_cast<void*>(dispatch::Symbol(dispatch::g_module, name)));
+    if (!fn) {
+        LOGE("dispatch: the game code has no %s", name);
+        std::abort();
+    }
+    return fn;
+}
+namespace dispatch {
+#endif
 
 uint32_t EntryPoint() { return g_entry; }
 bool InCode(uint32_t va) { return va >= g_lo && va < g_hi; }
