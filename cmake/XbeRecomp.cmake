@@ -37,7 +37,9 @@ else()
     # what the player's system has. Building it needs their development packages (Wayland, xkbcommon, X11, PipeWire,
     # PulseAudio, ALSA, libdecor). The oldest glibc symbol versions for it too (core/glibc_compat.h).
     set(XBE_SDL_LIB SDL3::SDL3-static)
-    target_compile_options(SDL3-static PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/../runtime/core/glibc_compat.h)
+    if(NOT APPLE)
+        target_compile_options(SDL3-static PRIVATE -include ${CMAKE_CURRENT_LIST_DIR}/../runtime/core/glibc_compat.h)
+    endif()
 endif()
 
 # What the game needs to build its code on the player's PC (runtime/app/game_code.cpp), beside the executables: the
@@ -195,6 +197,11 @@ function(xbe_image_executable target GEN XBE_HASH GAME_SOURCES)
         target_link_libraries(${target} PRIVATE d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
         target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
         target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
+    elseif(APPLE)
+        # macOS: Apple's ld. Mach-O exports the executable's symbols to bundles it loads (-bundle_loader); no lazy
+        # binding, no glibc symbol versions. The frameworks SDL's static library needs come with SDL3::SDL3-static.
+        target_link_libraries(${target} PRIVATE pthread)
+        set_target_properties(${target} PROPERTIES BUILD_RPATH "@executable_path" INSTALL_RPATH "@executable_path")
     else()
         # -rdynamic (ENABLE_EXPORTS) gives the library the runtime and the overrides; lazy binding is what lets the
         # executable start before the library exists
@@ -307,6 +314,12 @@ function(add_xbe_image target xbe config partitions game_dir)
         target_link_libraries(${target}_code PRIVATE ${target})
         target_link_options(${target}_code PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf
             -Wl,/def:${GEN}/exports.def)
+    elseif(APPLE)
+        # macOS: the code compiles as on Linux. How it links against the executable (a bundle with -bundle_loader) is
+        # still open; until then what it calls is left to resolve at load time.
+        target_compile_options(${target}_code PRIVATE -O2 -fPIC -fno-strict-aliasing -nostdinc -nostdinc++ -w)
+        # (Apple's ld wants libSystem in every dylib: the same C library the executable has)
+        target_link_options(${target}_code PRIVATE -nostdlib -lSystem -Wl,-undefined,dynamic_lookup)
     else()
         # lib<target>.so; what it calls of the runtime and the C library resolves against the executable at load time.
         # No -Bsymbolic: a recompiled function the executable overrides must bind to the override.
