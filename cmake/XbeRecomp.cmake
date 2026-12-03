@@ -62,6 +62,14 @@ endforeach()
 if(WIN32)
     set(XBE_COPY_LLVM COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe
         ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR})
+elseif(APPLE)
+    # macOS: a release brings its own clang and ld64.lld, built for the app's minimum macOS (a game's
+    # tools/macos/build_llvm.sh); without one a development build uses the system's (game_code.cpp's Tool)
+    set(XBE_MACOS_LLVM "" CACHE PATH "folder with the clang and ld64.lld a macOS release ships")
+    if(XBE_MACOS_LLVM)
+        set(XBE_COPY_LLVM COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_MACOS_LLVM}/clang
+            ${XBE_MACOS_LLVM}/ld64.lld ${XBE_MACOS_LLVM}/LLVM-LICENSE.txt ${XBE_COMPILER_DIR})
+    endif()
 endif()
 add_custom_target(compiler_files ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/config ${XBE_COMPILER_DIR}/include/cpu
