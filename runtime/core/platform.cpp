@@ -22,6 +22,12 @@
 #include "core/log.h"
 #include <pthread.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+
+#include <cstring>
+#include <string>
+#endif
 
 #include <cstdlib>
 #endif
@@ -106,10 +112,24 @@ std::vector<std::string> g_args;
 
 const std::vector<std::string>& Args() { return g_args; }
 
+#ifdef __APPLE__
+// the executable's own path, symbolic links resolved (an .app opened through one, or translocated)
+std::filesystem::path ExePath() {
+    uint32_t size = 0;
+    _NSGetExecutablePath(nullptr, &size);
+    std::string path(size, '\0');
+    if (_NSGetExecutablePath(path.data(), &size) != 0) return {};
+    path.resize(std::strlen(path.c_str()));
+    std::error_code ec;
+    std::filesystem::path real = std::filesystem::canonical(path, ec);
+    return ec ? std::filesystem::path(path) : real;
+}
+#else
 std::filesystem::path ExePath() {
     std::error_code ec;
     return std::filesystem::read_symlink("/proc/self/exe", ec);
 }
+#endif
 
 std::wstring CommandLine() { return g_command_line; }
 
@@ -143,7 +163,11 @@ void NameThread(const char* name) {
     size_t i = 0;
     for (; name[i] && i < 15; i++) n[i] = name[i];
     n[i] = 0;
+#ifdef __APPLE__
+    pthread_setname_np(n);  // (the calling thread's own; macOS keeps up to 63 characters)
+#else
     pthread_setname_np(pthread_self(), n);
+#endif
 }
 
 void SleepMs(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }

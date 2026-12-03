@@ -10,7 +10,11 @@
 #include <intrin.h>
 #else
 #include <SDL3/SDL_video.h>
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#else
 #include <cpuid.h>
+#endif
 #include <sys/utsname.h>
 #include <unistd.h>
 
@@ -64,6 +68,23 @@ std::string OsVersion() {
         name += std::string(" on Wine ") + wine();
     return name;
 }
+#elif defined(__APPLE__)
+std::string Sysctl(const char* name) {
+    char value[256] = {};
+    size_t size = sizeof(value) - 1;
+    return sysctlbyname(name, value, &size, nullptr, 0) == 0 ? std::string(value) : std::string();
+}
+
+// "macOS 27.0 (25A123)"
+std::string OsVersion() {
+    std::string version = Sysctl("kern.osproductversion"), build = Sysctl("kern.osversion");
+    return "macOS " + (version.empty() ? std::string("?") : version) + (build.empty() ? "" : " (" + build + ")");
+}
+
+std::string CpuName() {
+    std::string s = Sysctl("machdep.cpu.brand_string");
+    return s.empty() ? "unknown" : s;
+}
 #else
 // PRETTY_NAME from os-release, and the kernel
 std::string OsVersion() {
@@ -88,6 +109,7 @@ void __cpuid(int r[4], int leaf) {
 }
 #endif
 
+#ifndef __APPLE__
 std::string CpuName() {
     int r[4] = {};
     __cpuid(r, int(0x80000000));
@@ -102,6 +124,7 @@ std::string CpuName() {
     s.erase(s.find_last_not_of(' ') + 1);
     return s;
 }
+#endif
 
 }  // namespace
 
