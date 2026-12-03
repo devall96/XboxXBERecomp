@@ -315,11 +315,22 @@ function(add_xbe_image target xbe config partitions game_dir)
         target_link_options(${target}_code PRIVATE -fuse-ld=lld -Wl,/noentry,/nodefaultlib,/opt:noicf
             -Wl,/def:${GEN}/exports.def)
     elseif(APPLE)
-        # macOS: the code compiles as on Linux. How it links against the executable (a bundle with -bundle_loader) is
-        # still open; until then what it calls is left to resolve at load time.
+        # lib<target>.dylib, linked as app/game_code.cpp links it on the player's Mac: what it calls of the executable
+        # (the runtime, overrides) and the C++ library binds when it is loaded; the other names of aliases.txt are
+        # linker aliases of their bodies, from the executable's exports (macos_alias_list.cmake)
         target_compile_options(${target}_code PRIVATE -O2 -fPIC -fno-strict-aliasing -nostdinc -nostdinc++ -w)
+        add_custom_command(
+            OUTPUT ${GEN}/alias_list.txt
+            COMMAND ${CMAKE_COMMAND} -DEXE=$<TARGET_FILE:${target}> -DALIASES=${GEN}/aliases.txt
+                    -DOUT=${GEN}/alias_list.txt -P ${XBE_SDK_DIR}/cmake/macos_alias_list.cmake
+            DEPENDS ${target} ${GEN}/codegen.stamp ${XBE_SDK_DIR}/cmake/macos_alias_list.cmake
+            VERBATIM)
+        add_custom_target(${target}_alias_list DEPENDS ${GEN}/alias_list.txt)
+        add_dependencies(${target}_code ${target}_alias_list)
+        set_property(TARGET ${target}_code APPEND PROPERTY LINK_DEPENDS ${GEN}/alias_list.txt)
         # (Apple's ld wants libSystem in every dylib: the same C library the executable has)
-        target_link_options(${target}_code PRIVATE -nostdlib -lSystem -Wl,-undefined,dynamic_lookup)
+        target_link_options(${target}_code PRIVATE -nostdlib -lSystem -Wl,-undefined,dynamic_lookup
+            "SHELL:-Wl,-alias_list,\"${GEN}/alias_list.txt\"")
     else()
         # lib<target>.so; what it calls of the runtime and the C library resolves against the executable at load time.
         # No -Bsymbolic: a recompiled function the executable overrides must bind to the override.
