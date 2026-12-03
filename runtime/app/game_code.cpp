@@ -15,11 +15,18 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <sys/file.h>
+#ifdef __linux__
 #include <sys/prctl.h>
+#endif
 #include <sys/resource.h>
 #include <sys/statvfs.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#endif
 
 #include <map>
 #include <mutex>
@@ -74,6 +81,12 @@ constexpr wchar_t kClangFlags[] =
 constexpr wchar_t kLinkFlags[] = L"/dll /noentry /nodefaultlib /machine:x64 /opt:noicf";
 constexpr wchar_t kExeSuffix[] = L".exe";
 constexpr char kObject[] = ".obj";
+#elif defined(__APPLE__)
+// as CMakePresets.json (macos) and sdk/cmake/XbeRecomp.cmake compile it on macOS
+const char* const kClangFlags[] = {"-target", "arm64-apple-macos14", "-std=c++20", "-O2", "-mcpu=apple-m1", "-fPIC",
+                                   "-fno-strict-aliasing", "-DNDEBUG", "-DX86_GAME_CODE", "-nostdinc", "-nostdinc++", "-w"};
+constexpr wchar_t kExeSuffix[] = L"";
+constexpr char kObject[] = ".o";
 #else
 // as CMakePresets.json and sdk/cmake/XbeRecomp.cmake compile it on Linux
 const char* const kClangFlags[] = {"-target", "x86_64-pc-linux-gnu", "-std=c++20", "-O2", "-march=x86-64-v2", "-fPIC",
@@ -124,14 +137,24 @@ int64_t NowMs() {
     return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
 }
 
+#ifdef __APPLE__
+// Unchained.app/Contents/MacOS/<exe>: the compiler is in Contents/Resources, and nothing is written into the bundle (it
+// is signed, and a translocated one is read only)
+bool InAppBundle() { return ExeDir().filename() == "MacOS" && ExeDir().parent_path().filename() == "Contents"; }
+fs::path CompilerDir() {
+    return InAppBundle() ? ExeDir().parent_path() / "Resources" / "compiler" : ExeDir() / "compiler";
+}
+#else
 fs::path CompilerDir() { return ExeDir() / "compiler"; }
+#endif
 // where the build writes its work and the finished library: the compiler folder, or (Linux, a folder the program
-// cannot write, as an AppImage's, or RecompLauncher's data folder) gamecode/ in the data folder
+// cannot write, as an AppImage's, or RecompLauncher's data folder; macOS, an .app) gamecode/ in the data folder
 fs::path BuildDir() {
+#ifdef __APPLE__
+    if (InAppBundle()) return DataDir() / "gamecode";
+#endif
 #ifndef _WIN32
     if (access(ExeDir().c_str(), W_OK) != 0) return DataDir() / "gamecode";
-#endif
-#ifdef __linux__
     if (!platform::Env(L"RECOMPLAUNCHER_DATA").empty() && DataDir() != ExeDir()) return DataDir() / "gamecode";
 #endif
     return CompilerDir();
@@ -173,6 +196,10 @@ std::vector<Image> Images() {
 fs::path WorkDir(const Image& image) { return BuildDir() / "work" / image.exe; }
 #ifdef _WIN32
 fs::path CodeDll(const Image& image) { return ExeDir() / (image.exe + L".dll"); }
+#elif defined(__APPLE__)
+fs::path CodeDll(const Image& image) {
+    return (BuildDir() == CompilerDir() ? ExeDir() : BuildDir()) / (L"lib" + image.exe + L".dylib");
+}
 #else
 fs::path CodeDll(const Image& image) {
     return (BuildDir() == CompilerDir() ? ExeDir() : BuildDir()) / (L"lib" + image.exe + L".so");
@@ -205,7 +232,7 @@ bool StampFor(const Image& image, const std::vector<uint8_t>& xbe, std::string& 
     if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &exe)) return false;
     uint64_t size = (uint64_t(exe.nFileSizeHigh) << 32) | exe.nFileSizeLow;
     uint64_t time = (uint64_t(exe.ftLastWriteTime.dwHighDateTime) << 32) | exe.ftLastWriteTime.dwLowDateTime;
-    stamp = std::to_string(size) + " " + std::to_string(time) + " " + Sha1(xbe);
+    stamp = std::to_string(size) + " " + std::to_string(int64_t(time)) + " " + Sha1(xbe);  // (macOS: an __int128 count)
     return true;
 }
 #else
@@ -215,7 +242,7 @@ bool StampFor(const Image& image, const std::vector<uint8_t>& xbe, std::string& 
     if (ec) return false;
     auto time = fs::last_write_time(ExeFile(image), ec).time_since_epoch().count();
     if (ec) return false;
-    stamp = std::to_string(size) + " " + std::to_string(time) + " " + Sha1(xbe);
+    stamp = std::to_string(size) + " " + std::to_string(int64_t(time)) + " " + Sha1(xbe);  // (macOS: an __int128 count)
     return true;
 }
 #endif
@@ -504,6 +531,20 @@ bool Link(const Target& target, Processes& run) {
 }
 #else
 // compilers that run at once: one a logical processor, as many as the available memory holds
+#ifdef __APPLE__
+size_t Slots() {
+    // free, inactive and purgeable pages: what macOS hands out without swapping
+    static const mach_port_t host = mach_host_self();
+    vm_statistics64_data_t vm{};
+    mach_msg_type_number_t count = HOST_VM_INFO64_COUNT;
+    uint64_t available = 0;
+    if (host_statistics64(host, HOST_VM_INFO64, reinterpret_cast<host_info64_t>(&vm), &count) == KERN_SUCCESS)
+        available = (uint64_t(vm.free_count) + vm.inactive_count + vm.purgeable_count) * vm_kernel_page_size;
+    size_t by_memory = available ? size_t(available / kJobMemory) : 4;
+    size_t by_cpu = size_t(std::max(1L, sysconf(_SC_NPROCESSORS_ONLN)));
+    return std::clamp<size_t>(std::min(by_memory, by_cpu), 1, 64);
+}
+#else
 size_t Slots() {
     uint64_t available = 0;
     std::ifstream meminfo("/proc/meminfo");
@@ -517,6 +558,7 @@ size_t Slots() {
     size_t by_cpu = size_t(std::max(1L, sysconf(_SC_NPROCESSORS_ONLN)));
     return std::clamp<size_t>(std::min(by_memory, by_cpu), 1, 64);
 }
+#endif
 
 // starts and waits on the build's processes, each at a lower priority and ended with this one; output to
 // logs/compile.log
@@ -540,7 +582,9 @@ public:
         pid_t pid = fork();
         if (pid == 0) {
             // only async-signal-safe calls until exec
+#ifdef __linux__
             prctl(PR_SET_PDEATHSIG, SIGKILL);
+#endif
             if (getppid() != parent) _exit(127);
             setpriority(PRIO_PROCESS, 0, 10);
             if (log_ >= 0) {
@@ -726,6 +770,44 @@ bool Compile(std::vector<Job>& jobs, Processes& run) {
     return true;
 }
 
+#ifdef __APPLE__
+// ld64.lld links the objects into lib<exe>.dylib. A name the executable exports (an override) stays undefined and binds
+// to it when the library is loaded, with the runtime and the C++ library; every other name of aliases.txt becomes an
+// alias of its body, so the library's calls to it go straight there. Linked to a temporary file and renamed: a signed
+// library rewritten in place, as the one a running game has loaded, gets the process killed.
+bool Link(const Target& target, Processes& run) {
+    const Image& image = *target.image;
+    fs::path work = WorkDir(image);
+    fs::path lib = CodeDll(image);
+    fs::path temp = lib;
+    temp += ".tmp";
+    std::ifstream names(work / "aliases.txt");
+    // ld64.lld has -alias but not -alias_list: one -alias a line of a response file
+    std::ofstream aliases(work / "aliases.rsp", std::ios::trunc);
+    size_t overridden = 0;
+    for (std::string name, body; names >> name >> body;) {
+        if (dlsym(RTLD_MAIN_ONLY, name.c_str())) overridden++;
+        else aliases << "-alias _" << body << " _" << name << '\n';
+    }
+    aliases.close();
+    if (!names.eof() || !aliases) return RecordFailure(L"The translated game code is incomplete.");
+    LOGI("game code: %zu functions overridden by the executable", overridden);
+    std::vector<std::string> args{Arg(Tool(L"ld64.lld")), "-dylib", "-arch", "arm64", "-platform_version", "macos", "14.0",
+                                  "14.0", "-undefined", "dynamic_lookup", "@aliases.rsp",
+                                  "-install_name", "@rpath/" + lib.filename().string(), "-o", Arg(temp),
+                                  "x86_func_mapping.o"};
+    for (uint32_t i = 0; i < PartitionCount(image); i++) args.push_back("x86_recomp." + std::to_string(i) + ".o");
+    std::vector<Processes::Handle> process{run.Start(args, work)};
+    if (!process[0]) return RecordFailure(L"ld64.lld could not be started.");
+    if (!run.WaitAll(process)) return false;
+    if (!run.Succeeded(process[0])) return RecordFailure(L"Linking " + lib.filename().wstring() + L" failed.");
+    std::error_code ec;
+    fs::rename(temp, lib, ec);
+    if (ec) return RecordFailure(L"Saving " + lib.filename().wstring() + L" failed.");
+    std::ofstream(StampFile(image)) << target.stamp << "\n";
+    return true;
+}
+#else
 // ld.lld links the objects into lib<exe>.so, whose calls into the runtime resolve against the executable when it is
 // loaded; then the stamp says what it was built from
 bool Link(const Target& target, Processes& run) {
@@ -742,6 +824,7 @@ bool Link(const Target& target, Processes& run) {
     std::ofstream(StampFile(image)) << target.stamp << "\n";
     return true;
 }
+#endif
 #endif
 
 bool Build(std::vector<Target>& targets) {
@@ -760,13 +843,15 @@ bool Build(std::vector<Target>& targets) {
 std::wstring Blocker(const std::vector<Target>& targets) {
 #ifdef _WIN32
     const wchar_t* tools[] = {L"clang", L"lld-link", L"xbe_recomp"};
+#elif defined(__APPLE__)
+    const wchar_t* tools[] = {L"clang", L"ld64.lld", L"xbe_recomp"};
 #else
     const wchar_t* tools[] = {L"clang", L"ld.lld", L"xbe_recomp"};
 #endif
     for (const wchar_t* tool : tools) {
         std::error_code ec;
         if (fs::exists(Tool(tool), ec)) continue;
-#ifndef _WIN32
+#ifdef __linux__
         // the release carries xbe_recomp; clang and ld.lld are the system's where it has them
         if (std::wstring(tool) != L"xbe_recomp")
             return L"Preparing the game needs clang and ld.lld. Install them (Ubuntu and Debian: sudo apt install "
