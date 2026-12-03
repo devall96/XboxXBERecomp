@@ -83,6 +83,32 @@ std::filesystem::path DataDir() {
             std::filesystem::create_directories(p, ec);
             if (p.is_absolute() && std::filesystem::is_directory(p, ec)) return p;
         }
+#ifdef __APPLE__
+        // RecompLauncher's data folder for the game, as on Linux (nothing earlier to copy: macOS starts here)
+        std::wstring launcher = platform::Env(L"RECOMPLAUNCHER_DATA");
+        if (!launcher.empty()) {
+            std::filesystem::path p(launcher);
+            std::error_code ec;
+            std::filesystem::create_directories(p, ec);
+            if (p.is_absolute() && std::filesystem::is_directory(p, ec)) return p;
+        }
+        // a portable.txt beside the program, or beside Unchained.app, keeps everything in that folder
+        {
+            std::filesystem::path home = InAppBundle() ? ExeDir().parent_path().parent_path().parent_path() : ExeDir();
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(home / "portable.txt", ec)) return home;
+        }
+        // an .app (signed, and read only when macOS runs it from where it was downloaded), or a folder the program
+        // cannot write: ~/Library/Application Support/<name>
+        if (InAppBundle() || access(ExeDir().c_str(), W_OK) != 0) {
+            std::filesystem::path p =
+                std::filesystem::path(platform::Env(L"HOME")) / "Library" / "Application Support" / kGame.name;
+            std::error_code ec;
+            std::filesystem::create_directories(p, ec);
+            if (!ec) return p;
+        }
+        return ExeDir();
+#else
 #ifdef __linux__
         // RecompLauncher's data folder for the game ({install}/recompdata), over a portable.txt: an unpacked AppImage's
         // folder is replaced on every update. What an earlier start wrote beside the program is copied there once;
@@ -118,9 +144,28 @@ std::filesystem::path DataDir() {
         }
 #endif
         return ExeDir();
+#endif
     }();
     return dir;
 }
+
+#ifdef __APPLE__
+bool InAppBundle() { return ExeDir().filename() == "MacOS" && ExeDir().parent_path().filename() == "Contents"; }
+
+// ~/Library/Caches/<name> beside ~/Library/Application Support/<name>: macOS may clear it, the game rebuilds it
+std::filesystem::path CacheDir() {
+    static const std::filesystem::path dir = [] {
+        std::filesystem::path home(platform::Env(L"HOME"));
+        if (DataDir() != home / "Library" / "Application Support" / kGame.name) return DataDir() / "cache";
+        return home / "Library" / "Caches" / kGame.name;
+    }();
+    return dir;
+}
+std::filesystem::path ResourceDir() { return InAppBundle() ? ExeDir().parent_path() / "Resources" : ExeDir(); }
+#else
+std::filesystem::path CacheDir() { return DataDir() / "cache"; }
+std::filesystem::path ResourceDir() { return ExeDir(); }
+#endif
 
 std::filesystem::path ExeDir() { return platform::ExePath().parent_path(); }
 

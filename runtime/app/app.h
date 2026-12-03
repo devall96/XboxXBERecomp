@@ -106,10 +106,18 @@ float WideFactor();
 
 std::filesystem::path ExeDir();
 // where the player's data lives: the game's files (assets), saves (hdd), settings, logs, caches and texture packs.
-// <NAME>_DATA_ROOT (GameInfo::name upper case, e.g. UNCHAINED_DATA_ROOT) moves it, then (Linux) RecompLauncher's
-// RECOMPLAUNCHER_DATA, else the exe's folder. The program (the exe, the compiler and, unless RECOMPLAUNCHER_DATA or a
-// folder the exe cannot write moves it, the built game code) stays beside the exe.
+// <NAME>_DATA_ROOT (GameInfo::name upper case, e.g. UNCHAINED_DATA_ROOT) moves it, then (Linux, macOS) RecompLauncher's
+// RECOMPLAUNCHER_DATA, else the exe's folder (macOS: an .app's is ~/Library/Application Support/<name>). The program
+// (the exe, the compiler and, unless RECOMPLAUNCHER_DATA or a folder the exe cannot write moves it, the built game code)
+// stays beside the exe.
 std::filesystem::path DataDir();
+// shader and pipeline caches: DataDir()/cache, or (macOS, data in Application Support) ~/Library/Caches/<name>
+std::filesystem::path CacheDir();
+#ifdef __APPLE__
+bool InAppBundle();  // running as <name>.app/Contents/MacOS/<exe>
+#endif
+// what the program brings besides the exe (fonts, the splash): the exe's folder, an .app's Contents/Resources
+std::filesystem::path ResourceDir();
 // the console's hard disk: save_folder, else hdd (hddN for --instance N) beside the exe (saves.cpp)
 std::filesystem::path HardDisk();
 // at start, before boot: the saves copied to "save backups\<date time>" beside the disk, save_backups kept

@@ -26,6 +26,9 @@
 #include <sys/syscall.h>
 #include <unistd.h>
 #endif
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -191,7 +194,7 @@ private:
         if (opened_) return;
         opened_ = true;
         std::error_code ec;
-        std::filesystem::path dir = app::DataDir() / "cache";
+        std::filesystem::path dir = app::CacheDir();
         std::filesystem::create_directories(dir, ec);
         std::filesystem::path path =
             dir / (app::Instance() > 1 ? "shaders-vk" + std::to_string(app::Instance()) + ".bin" : std::string("shaders-vk.bin"));
@@ -2308,7 +2311,7 @@ void VulkanBackend::ListPipeline(uint64_t h, const PsoKey& k) {
 // cache/pipelines-vk.bin, read and made ahead on worker threads as d3d12.cpp's pipelines.bin
 void VulkanBackend::StartPipelineWorkers() {
     std::error_code ec;
-    std::filesystem::path dir = app::DataDir() / "cache";
+    std::filesystem::path dir = app::CacheDir();
     std::filesystem::create_directories(dir, ec);
     std::filesystem::path path =
         dir / (app::Instance() > 1 ? "pipelines-vk" + std::to_string(app::Instance()) + ".bin" : std::string("pipelines-vk.bin"));
@@ -2353,6 +2356,8 @@ void VulkanBackend::StartPipelineWorkers() {
             // below the game's threads, as d3d12.cpp's workers: the driver's compiles take what the game leaves
 #ifdef _WIN32
             SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#elif defined(__APPLE__)
+            pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
 #else
             setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 10);
 #endif

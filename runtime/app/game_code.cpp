@@ -138,9 +138,8 @@ int64_t NowMs() {
 }
 
 #ifdef __APPLE__
-// Unchained.app/Contents/MacOS/<exe>: the compiler is in Contents/Resources, and nothing is written into the bundle (it
-// is signed, and a translocated one is read only)
-bool InAppBundle() { return ExeDir().filename() == "MacOS" && ExeDir().parent_path().filename() == "Contents"; }
+// in an .app the compiler is in Contents/Resources, and nothing is written into the bundle (it is signed, and a
+// translocated one is read only)
 fs::path CompilerDir() {
     return InAppBundle() ? ExeDir().parent_path() / "Resources" / "compiler" : ExeDir() / "compiler";
 }

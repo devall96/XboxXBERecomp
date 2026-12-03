@@ -11,7 +11,7 @@ namespace app {
 namespace {
 // the picture: the data folder's first (a player's own), then the one the release ships beside the executable
 std::filesystem::path SplashFile() {
-    for (const auto& dir : {DataDir(), ExeDir()})
+    for (const auto& dir : {DataDir(), ResourceDir()})
         for (const wchar_t* ext : {L".bmp", L".png"}) {
             std::error_code ec;
             std::filesystem::path path = dir / (std::wstring(kGame.splash) + ext);
