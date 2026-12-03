@@ -38,7 +38,15 @@ extern "C" __attribute__((used)) inline int _fltused = 0;
 // exports (-rdynamic) comes first in the lookup and wins; nothing here may bind its own names locally.
 #define X86_HOST_API __attribute__((visibility("default")))
 #define X86_HOST_EXPORT __attribute__((visibility("default")))
-#ifdef X86_GAME_CODE
+#if defined(X86_GAME_CODE) && defined(__APPLE__)
+// Mach-O has no aliases: the name is a weak definition that tail calls the body
+#define X86_WEAK_FUNC(name, impl)                                                                 \
+    extern "C" void impl(X86Context& __restrict, uint8_t*);                                       \
+    extern "C" __attribute__((weak, visibility("default"))) void name(X86Context& __restrict ctx, \
+                                                                      uint8_t* base) {            \
+        [[clang::musttail]] return impl(ctx, base);                                               \
+    }
+#elif defined(X86_GAME_CODE)
 #define X86_WEAK_FUNC(name, impl)     extern "C" __attribute__((weak, alias(#impl), visibility("default"))) void name(X86Context& __restrict, uint8_t*);
 #endif
 #endif
