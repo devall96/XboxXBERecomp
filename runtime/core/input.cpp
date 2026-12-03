@@ -77,6 +77,17 @@ void MapUnknownJoystick(SDL_JoystickID id) {
 }
 
 // once a millisecond at most, however many ports and threads read
+#ifdef __APPLE__
+// macOS: the event queue is the main thread's (Cocoa refuses to be pumped from any other), which hands the
+// controllers' arrivals to OnDeviceEvent; the guest's threads only read the controllers' state afresh
+void UpdatePads() {
+    static uint64_t last = 0;
+    uint64_t now = SDL_GetTicks();
+    if (!g_sdl || now == last) return;
+    last = now;
+    SDL_UpdateGamepads();
+}
+#else
 void UpdatePads() {
     static uint64_t last = 0;
     uint64_t now = SDL_GetTicks();
@@ -90,8 +101,19 @@ void UpdatePads() {
         else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
     }
 }
+#endif
 
 }  // namespace
+
+#ifdef __APPLE__
+void OnDeviceEvent(const SDL_Event& e) {
+    if (!g_sdl) return;
+    std::lock_guard lock(g_lock);
+    if (e.type == SDL_EVENT_GAMEPAD_ADDED) AddPad(e.gdevice.which);
+    else if (e.type == SDL_EVENT_JOYSTICK_ADDED) MapUnknownJoystick(e.jdevice.which);
+    else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
+}
+#endif
 
 void Init() {
     if (g_sdl) return;  // started already for the game code window

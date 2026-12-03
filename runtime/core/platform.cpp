@@ -17,6 +17,9 @@
 #include <shellapi.h>
 #else
 #include <SDL3/SDL_messagebox.h>
+#ifdef __APPLE__
+#include <SDL3/SDL_init.h>
+#endif
 #include <cstdio>
 
 #include "core/log.h"
@@ -24,6 +27,11 @@
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <mach/thread_policy.h>
+#include <pthread/qos.h>
+#include <signal.h>
 
 #include <cstring>
 #include <string>
@@ -71,6 +79,7 @@ void NameThread(const char* name) {
     if (set) set(GetCurrentThread(), w);
 }
 
+void RealtimeThread(uint32_t) {}  // (Windows keeps its timers for background programs)
 void SleepMs(uint32_t ms) { ::Sleep(ms); }
 uint32_t ProcessId() { return GetCurrentProcessId(); }
 
@@ -146,13 +155,29 @@ void SpawnThread(size_t stack, std::function<void()> fn) {
     auto* f = new std::function<void()>(std::move(fn));
     auto entry = [](void* p) -> void* {
         std::unique_ptr<std::function<void()>> g(static_cast<std::function<void()>*>(p));
+#ifdef __APPLE__
+        // the crash handler's own stack, a thread's each (app/window_sdl.cpp CatchFaults)
+        std::vector<char> alt(256 << 10);
+        stack_t ss{};
+        ss.ss_sp = alt.data();
+        ss.ss_size = alt.size();
+        sigaltstack(&ss, nullptr);
+#endif
         (*g)();
+#ifdef __APPLE__
+        ss.ss_flags = SS_DISABLE;
+        sigaltstack(&ss, nullptr);
+#endif
         return nullptr;
     };
     pthread_attr_t attr;
     pthread_attr_init(&attr);
     pthread_attr_setstacksize(&attr, stack);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+#ifdef __APPLE__
+    // the console's threads: the performance cores, as the game's frame depends on them
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INTERACTIVE, 0);
+#endif
     pthread_t t;
     if (pthread_create(&t, &attr, entry, f) != 0) delete f;
     pthread_attr_destroy(&attr);
@@ -170,8 +195,40 @@ void NameThread(const char* name) {
 #endif
 }
 
+#ifdef __APPLE__
+// a time constraint thread: the period in Mach ticks, a twentieth of it to run, done within a quarter
+void RealtimeThread(uint32_t period_us) {
+    mach_timebase_info_data_t tb{};
+    mach_timebase_info(&tb);
+    uint64_t period = uint64_t(period_us) * 1000 * tb.denom / tb.numer;
+    thread_time_constraint_policy_data_t policy{};
+    policy.period = uint32_t(period);
+    policy.computation = uint32_t(period / 20);
+    policy.constraint = uint32_t(period / 4);
+    policy.preemptible = 1;
+    thread_policy_set(pthread_mach_thread_np(pthread_self()), THREAD_TIME_CONSTRAINT_POLICY,
+                      reinterpret_cast<thread_policy_t>(&policy), THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+}
+#else
+void RealtimeThread(uint32_t) {}
+#endif
+
 void SleepMs(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
 uint32_t ProcessId() { return uint32_t(getpid()); }
+
+#ifdef __APPLE__
+// Cocoa's windows belong to the main thread (another thread raising one traps): a box asked for elsewhere, as by the
+// renderer on a guest thread, is shown there by its event loop while the caller waits
+template <class F>
+void OnMainThread(F& f) {
+    if (SDL_IsMainThread() || !SDL_RunOnMainThread([](void* p) { (*static_cast<F*>(p))(); }, &f, true)) f();
+}
+#else
+template <class F>
+void OnMainThread(F& f) {
+    f();
+}
+#endif
 
 // the text goes to the log and stderr first: SDL shows its boxes through zenity or kdialog, and a desktop without
 // either shows nothing
@@ -180,10 +237,22 @@ void Message(const wchar_t* title, const std::wstring& text, bool error) {
     if (error) LOGE("message: %s", t.c_str());
     else LOGR("message: %s", t.c_str());
     std::fprintf(stderr, "%s: %s\n", Utf8(title).c_str(), t.c_str());
-    SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, Utf8(title).c_str(), t.c_str(),
-                             nullptr);
+    auto show = [&] {
+        SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, Utf8(title).c_str(),
+                                 t.c_str(), nullptr);
+    };
+    OnMainThread(show);
 }
 
+#ifdef __APPLE__
+// macOS: MoltenVK, Vulkan on Metal, comes inside the app; missing, the app is incomplete or the Mac too old
+std::wstring VulkanDriverHelp() {
+    return L"The game draws with Vulkan through MoltenVK, which comes inside the app, and it could not be started.\n\n"
+           L"Download the game again and replace the app. The game needs an Apple Silicon Mac with macOS 14 or "
+           L"newer.\n\n"
+           L"The log in the logs folder says which part failed.";
+}
+#else
 std::wstring VulkanDriverHelp() {
     return L"The game draws with Vulkan 1.3, and this PC's graphics driver does not offer it.\n\n"
            L"Install your system's Vulkan driver, then start the game again:\n"
@@ -193,6 +262,7 @@ std::wstring VulkanDriverHelp() {
            L"  NVIDIA: the NVIDIA driver from your system's driver manager\n\n"
            L"The log in the logs folder says which part failed.";
 }
+#endif
 
 bool AskYesNo(const wchar_t* title, const std::wstring& text) {
     const SDL_MessageBoxButtonData buttons[] = {
@@ -202,7 +272,10 @@ bool AskYesNo(const wchar_t* title, const std::wstring& text) {
     std::string t = Utf8(title), m = Utf8(text);
     SDL_MessageBoxData data{SDL_MESSAGEBOX_WARNING, nullptr, t.c_str(), m.c_str(), 2, buttons, nullptr};
     int pressed = 0;
-    return SDL_ShowMessageBox(&data, &pressed) && pressed == 1;
+    bool shown = false;
+    auto ask = [&] { shown = SDL_ShowMessageBox(&data, &pressed); };
+    OnMainThread(ask);
+    return shown && pressed == 1;
 }
 
 // wchar_t is UTF-32 here

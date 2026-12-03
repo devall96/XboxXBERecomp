@@ -378,6 +378,7 @@ constexpr bool kVBlank = XDK_CDevice_VBlankCount != xdk::kUnknown && XDK_CDevice
 void VerticalBlank(X86Context& ctx) {
     using clock = std::chrono::steady_clock;
     uint32_t info = mem::AllocSystem(12), shown = 0;
+    platform::RealtimeThread(16667);
     auto next = clock::now();
     for (;;) {
         next = std::max(next + std::chrono::microseconds(16667), clock::now());

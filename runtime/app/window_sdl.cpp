@@ -7,6 +7,12 @@
 #include <csignal>
 #include <cstring>
 #include <mutex>
+#ifdef __APPLE__
+#include <sys/ucontext.h>
+
+#include <atomic>
+#include <vector>
+#endif
 
 #include <imgui.h>
 #include <backends/imgui_impl_sdl3.h>
@@ -31,8 +37,25 @@ std::condition_variable g_opened;
 uint64_t g_open_requests = 0, g_open_done = 0;
 
 // what the console's last guest thread was doing when a fault ends the process; the default action then writes the
-// core dump (or Ubuntu's crash report)
-void OnFault(int sig, siginfo_t* info, void*) {
+// core dump (or Ubuntu's crash report; macOS: a report in ~/Library/Logs/DiagnosticReports)
+void OnFault(int sig, siginfo_t* info, void* context) {
+#ifdef __APPLE__
+    // a fault while reporting one ends the process at once (an abort in the report would report itself again)
+    static std::atomic<int> depth{0};
+    if (depth++ > 0) {
+        signal(sig, SIG_DFL);
+        raise(sig);
+        return;
+    }
+    if (context) {
+        const auto& ss = static_cast<ucontext_t*>(context)->uc_mcontext->__ss;
+        LOGE("host pc %llX lr %llX sp %llX", (unsigned long long)__darwin_arm_thread_state64_get_pc(ss),
+             (unsigned long long)__darwin_arm_thread_state64_get_lr(ss),
+             (unsigned long long)__darwin_arm_thread_state64_get_sp(ss));
+    }
+#else
+    (void)context;
+#endif
     if (kernel::Thread* t = kernel::Current(); t && t->ctx) {
         uint64_t va = uint64_t(reinterpret_cast<uintptr_t>(info->si_addr));
         uint64_t g = uint64_t(reinterpret_cast<uintptr_t>(kernel::g_base));
@@ -51,6 +74,15 @@ void CatchFaults() {
     struct sigaction sa{};
     sa.sa_sigaction = OnFault;
     sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+#ifdef __APPLE__
+    // its own stack: a guest thread whose recursion ran out of stack still reports
+    static std::vector<char> alt(1 << 20);
+    stack_t ss{};
+    ss.ss_sp = alt.data();
+    ss.ss_size = alt.size();
+    sigaltstack(&ss, nullptr);
+    sa.sa_flags |= SA_ONSTACK;
+#endif
     sigemptyset(&sa.sa_mask);
     for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) sigaction(sig, &sa, nullptr);
 }
@@ -281,6 +313,9 @@ int main(int argc, char** argv) {
                 if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
             }
             app::OnEvent(e);
+#ifdef __APPLE__
+            input::OnDeviceEvent(e);
+#endif
         } while (running && SDL_PollEvent(&e));
     }
     logx::Flush();

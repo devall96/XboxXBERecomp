@@ -24,12 +24,15 @@ bool HasArg(const wchar_t* name);
 // a detached thread with stack bytes for its stack: recompiled code nests host frames as deep as the guest's calls
 void SpawnThread(size_t stack, std::function<void()> fn);
 void NameThread(const char* name);  // shown by debuggers and profilers
+// the calling thread wakes every period_us on time: macOS otherwise stretches an ordinary thread's timers (to ~100 ms)
+// while the game is not the front app; elsewhere nothing
+void RealtimeThread(uint32_t period_us);
 void SleepMs(uint32_t ms);
 uint32_t ProcessId();
 
 // a message box on its own (no parent window); AskYesNo defaults to No
 void Message(const wchar_t* title, const std::wstring& text, bool error);  // also in the log (and stderr on Linux)
-// Linux: what to install when the PC offers no Vulkan 1.3 driver, for the player
+// Linux: what to install when the PC offers no Vulkan 1.3 driver, for the player (macOS: the app is incomplete)
 std::wstring VulkanDriverHelp();
 bool AskYesNo(const wchar_t* title, const std::wstring& text);
 

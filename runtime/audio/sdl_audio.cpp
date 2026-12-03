@@ -11,6 +11,7 @@
 
 #include "audio/audio.h"
 #include "core/log.h"
+#include "core/platform.h"
 
 namespace audio {
 
@@ -134,6 +135,7 @@ void StartOutput(std::function<void(float*, uint32_t)> render) {
     std::promise<void> opened;
     std::future<void> known = opened.get_future();
     std::thread([render, opened = std::move(opened)]() mutable {
+        platform::RealtimeThread(2000);  // (its 2 ms waits for room in the stream)
         Output out;
         bool ok = Open(out);
         opened.set_value();
