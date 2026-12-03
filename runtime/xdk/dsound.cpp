@@ -353,6 +353,8 @@ float Sample(Voice& v, uint32_t data, uint32_t f, int c) {
 
 void Complete(Voice& v, Packet& pk, uint32_t status) {
     if (pk.completed_ptr) W32(pk.completed_ptr, status == 0 ? pk.size : pk.used);
+    // the title polls the status, then reads the size: the size first (ARM may otherwise store them out of order)
+    std::atomic_thread_fence(std::memory_order_release);
     if (pk.status_ptr) W32(pk.status_ptr, status);
     if (v.callback) {
         g_done.push_back({v.obj, v.callback, v.context, pk.context, status});
