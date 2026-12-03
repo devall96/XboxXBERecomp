@@ -13,12 +13,58 @@ typedef uint64_t __attribute__((aligned(1), may_alias)) x86_u64u;
 typedef float __attribute__((aligned(1), may_alias)) x86_f32u;
 typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
+#ifdef X86_TSO_SAFE
+// x86's memory order on a weaker host (ARM), for finding ordering bugs: every guest load acquires and every store
+// releases, as x86 loads and stores behave (aligned: ldar / stlr; unaligned: a plain copy and a fence). Much slower;
+// the game code is built with -DX86_TSO_SAFE only on request (XBE_TSO_SAFE).
+template <int N> struct X86TsoBits;  // the unsigned integer of N bytes (the freestanding headers lack conditional_t)
+template <> struct X86TsoBits<1> { using T = uint8_t; };
+template <> struct X86TsoBits<2> { using T = uint16_t; };
+template <> struct X86TsoBits<4> { using T = uint32_t; };
+template <> struct X86TsoBits<8> { using T = uint64_t; };
+template <class T>
+struct X86TsoRef {
+    uint8_t* p;
+    using Bits = typename X86TsoBits<int(sizeof(T))>::T;
+    operator T() const {
+        Bits b;
+        if ((reinterpret_cast<uintptr_t>(p) & (sizeof(T) - 1)) == 0) {
+            b = __atomic_load_n(reinterpret_cast<Bits*>(p), __ATOMIC_ACQUIRE);
+        } else {
+            std::memcpy(&b, p, sizeof(T));
+            __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        }
+        T v;
+        std::memcpy(&v, &b, sizeof(T));
+        return v;
+    }
+    const X86TsoRef& operator=(T v) const {
+        Bits b;
+        std::memcpy(&b, &v, sizeof(T));
+        if ((reinterpret_cast<uintptr_t>(p) & (sizeof(T) - 1)) == 0) {
+            __atomic_store_n(reinterpret_cast<Bits*>(p), b, __ATOMIC_RELEASE);
+        } else {
+            __atomic_thread_fence(__ATOMIC_RELEASE);
+            std::memcpy(p, &b, sizeof(T));
+        }
+        return *this;
+    }
+    const X86TsoRef& operator=(const X86TsoRef& o) const { return *this = T(o); }
+};
+#define X86_MEM8(a) (X86TsoRef<uint8_t>{base + (uint32_t)(a)})
+#define X86_MEM16(a) (X86TsoRef<uint16_t>{base + (uint32_t)(a)})
+#define X86_MEM32(a) (X86TsoRef<uint32_t>{base + (uint32_t)(a)})
+#define X86_MEM64(a) (X86TsoRef<uint64_t>{base + (uint32_t)(a)})
+#define X86_MEMF32(a) (X86TsoRef<float>{base + (uint32_t)(a)})
+#define X86_MEMF64(a) (X86TsoRef<double>{base + (uint32_t)(a)})
+#else
 #define X86_MEM8(a) (*(uint8_t*)(base + (uint32_t)(a)))
 #define X86_MEM16(a) (*(x86_u16u*)(base + (uint32_t)(a)))
 #define X86_MEM32(a) (*(x86_u32u*)(base + (uint32_t)(a)))
 #define X86_MEM64(a) (*(x86_u64u*)(base + (uint32_t)(a)))
 #define X86_MEMF32(a) (*(x86_f32u*)(base + (uint32_t)(a)))
 #define X86_MEMF64(a) (*(x86_f64u*)(base + (uint32_t)(a)))
+#endif
 #define X86_PTR(T, a) ((T*)(base + (uint32_t)(a)))
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable

@@ -192,12 +192,23 @@ std::vector<Image> Images() {
     return images;
 }
 
+#ifdef __APPLE__
+// XBE_TSO_SAFE=1: the game code built with x86's memory order (cpu/x86_ops.h X86_TSO_SAFE), slower, for finding
+// ordering bugs on ARM; its objects and library are kept apart from the normal build's, so either is kept
+bool TsoSafe() {
+    static const bool on = !platform::Env(L"XBE_TSO_SAFE").empty() && platform::Env(L"XBE_TSO_SAFE") != L"0";
+    return on;
+}
+std::wstring BuildName(const Image& image) { return TsoSafe() ? image.exe + L"-tso" : image.exe; }
+fs::path WorkDir(const Image& image) { return BuildDir() / "work" / BuildName(image); }
+#else
 fs::path WorkDir(const Image& image) { return BuildDir() / "work" / image.exe; }
+#endif
 #ifdef _WIN32
 fs::path CodeDll(const Image& image) { return ExeDir() / (image.exe + L".dll"); }
 #elif defined(__APPLE__)
 fs::path CodeDll(const Image& image) {
-    return (BuildDir() == CompilerDir() ? ExeDir() : BuildDir()) / (L"lib" + image.exe + L".dylib");
+    return (BuildDir() == CompilerDir() ? ExeDir() : BuildDir()) / (L"lib" + BuildName(image) + L".dylib");
 }
 #else
 fs::path CodeDll(const Image& image) {
@@ -709,6 +720,9 @@ std::vector<std::string> CompileCommand(const Job& job) {
     fs::path include = CompilerDir() / "include";
     std::vector<std::string> args{Arg(Tool(L"clang"))};
     for (const char* flag : kClangFlags) args.push_back(flag);
+#ifdef __APPLE__
+    if (TsoSafe()) args.push_back("-DX86_TSO_SAFE");
+#endif
     args.insert(args.end(), {"-isystem", Arg(include / "freestanding"), "-I" + Arg(include), "-c",
                              job.source.filename().string(), "-o", job.object.filename().string() + ".tmp"});
     return args;
