@@ -328,6 +328,16 @@ bool CodeGen::Run() {
     WriteIfChanged(out_ / "exports.def", library + exports);
     WriteIfChanged(out_ / "imports.def", library + exports + aliases);
 
+    // what X86_WEAK_FUNC names, "<name> <body>" a line: Mach-O has no alias attribute, the macOS link makes these
+    // aliases for the names the executable does not export (app/game_code.cpp)
+    std::string weak;
+    for (uint32_t f : funcs) {
+        std::string name = FuncName(f);
+        weak += name + (an_.cfg.trace.count(f) ? " " + name + "_traced\n" : " __imp__" + name + "\n");
+    }
+    for (uint32_t f : absent) weak += FuncName(f) + " __imp__" + FuncName(f) + "\n";
+    WriteIfChanged(out_ / "aliases.txt", weak);
+
     std::string stats = F("functions %zu\ninstructions %zu\n", funcs.size(), insn_count_);
     for (auto& [k, v] : unimpl_) stats += F("unimplemented %s %zu\n", k.c_str(), v);
     WriteIfChanged(out_ / "x86_recomp_stats.txt", stats);
