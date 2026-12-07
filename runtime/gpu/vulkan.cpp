@@ -2294,7 +2294,7 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, VkShaderModule vs, VkS
     g_perf.psos++;
     VkPipeline p = MakePipeline(k, vs, ps, gs);
     if (!p) LOGE("vulkan: pipeline creation failed");
-    else if (k.topo != uint32_t(Topology::Points)) ListPipeline(h, k);
+    else ListPipeline(h, k);
     psos_[h] = p;
     return p;
 }
@@ -2332,6 +2332,15 @@ void VulkanBackend::StartPipelineWorkers() {
         fflush(pso_file_);
     }
     if (keys->empty() || std::getenv("XBE_NO_PSO_AHEAD")) return;
+    // point and sprite pipelines take a geometry shader: made here, once, before the workers start, and shared by them
+    // (Compile keeps the modules, so the workers don't destroy them)
+    VkShaderModule point_gs = VK_NULL_HANDLE, sprite_gs = VK_NULL_HANDLE;
+    for (const PsoKey& k : *keys) {
+        if (k.topo != uint32_t(Topology::Points)) continue;
+        uint64_t hash;
+        VkShaderModule& gs = k.sprite ? sprite_gs : point_gs;
+        if (!gs) gs = Compile(k.sprite ? SpriteHlsl() : PointHlsl(), "main", "gs_5_0", hash);
+    }
     auto next = std::make_shared<std::atomic<size_t>>(0);
     auto made = std::make_shared<std::atomic<size_t>>(0);
     auto left = std::make_shared<std::atomic<uint32_t>>(0);
@@ -2339,7 +2348,7 @@ void VulkanBackend::StartPipelineWorkers() {
     uint32_t threads = std::clamp(std::thread::hardware_concurrency() / 4, 1u, 4u);
     left->store(threads);
     for (uint32_t i = 0; i < threads; i++) {
-        std::thread([this, keys, next, made, left, start, threads] {
+        std::thread([this, keys, next, made, left, start, threads, point_gs, sprite_gs] {
             platform::NameThread("pipelines");
             // below the game's threads, as d3d12.cpp's workers: the driver's compiles take what the game leaves
 #ifdef _WIN32
@@ -2349,12 +2358,13 @@ void VulkanBackend::StartPipelineWorkers() {
 #endif
             for (size_t j; (j = next->fetch_add(1)) < keys->size();) {
                 const PsoKey& k = (*keys)[j];
-                if (k.topo == uint32_t(Topology::Points)) continue;
+                VkShaderModule gs = VK_NULL_HANDLE;
+                if (k.topo == uint32_t(Topology::Points) && !(gs = k.sprite ? sprite_gs : point_gs)) continue;
                 const std::vector<uint32_t>* vs = g_shader_disk.Find(k.vs);
                 const std::vector<uint32_t>* ps = g_shader_disk.Find(k.ps);
                 if (!vs || !ps) continue;
                 VkShaderModule vm = Module(*vs), pm = Module(*ps);
-                VkPipeline p = vm && pm ? MakePipeline(k, vm, pm, VK_NULL_HANDLE) : VK_NULL_HANDLE;
+                VkPipeline p = vm && pm ? MakePipeline(k, vm, pm, gs) : VK_NULL_HANDLE;
                 if (vm) vkDestroyShaderModule(dev_, vm, nullptr);
                 if (pm) vkDestroyShaderModule(dev_, pm, nullptr);
                 if (!p) continue;
