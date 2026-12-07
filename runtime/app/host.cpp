@@ -172,6 +172,13 @@ void Pace() {
         uint32_t hz = RefreshRate();
         if (hz > kVrrMargin * 10 && (!cap || cap > hz - kVrrMargin)) cap = hz - kVrrMargin;
     }
+    // VSync On or Adaptive with a cap at (or over) the refresh rate: the refresh paces the frames. A timer at the
+    // rounded rate (144 against a 143.9 or 144.1 Hz screen) drifts against it and every few seconds misses a refresh,
+    // a held frame on On and a tear on Adaptive
+    if (cap && (Get().vsync_mode == VSync::On || Get().vsync_mode == VSync::Adaptive)) {
+        uint32_t hz = RefreshRate();
+        if (hz && cap + 1 >= hz) cap = 0;
+    }
     auto now = clock::now();
     if (!cap) {
         next = now;
