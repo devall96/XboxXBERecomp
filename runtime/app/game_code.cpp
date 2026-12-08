@@ -26,6 +26,7 @@
 #include <dlfcn.h>
 #include <mach/mach.h>
 #include <sys/sysctl.h>
+#include <sys/xattr.h>
 #endif
 
 #include <map>
@@ -138,10 +139,83 @@ int64_t NowMs() {
 }
 
 #ifdef __APPLE__
+bool Quarantined(const fs::path& p) {
+    return getxattr(p.c_str(), "com.apple.quarantine", nullptr, 0, 0, XATTR_NOFOLLOW) >= 0;
+}
+
+void ClearQuarantine(const fs::path& root) {
+    std::error_code ec;
+    removexattr(root.c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
+        removexattr(it->path().c_str(), "com.apple.quarantine", XATTR_NOFOLLOW);
+}
+
+// the owner may write every folder and file under root
+void MakeWritable(const fs::path& root) {
+    std::error_code ec;
+    if (!fs::exists(root, ec)) return;
+    fs::permissions(root, fs::perms::owner_all, fs::perm_options::add, ec);
+    for (auto it = fs::recursive_directory_iterator(root, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec))
+        fs::permissions(it->path(), fs::perms::owner_read | fs::perms::owner_write |
+                                        (it->is_directory() ? fs::perms::owner_exec : fs::perms::none),
+                        fs::perm_options::add, ec);
+}
+
+// a copy of from the owner can write: fs::copy would make a read-only bundle's folders read only before filling them
+bool CopyWritable(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    fs::create_directories(to, ec);
+    for (auto it = fs::recursive_directory_iterator(from, ec); !ec && it != fs::recursive_directory_iterator();
+         it.increment(ec)) {
+        fs::path dest = to / fs::relative(it->path(), from, ec);
+        if (it->is_directory()) fs::create_directories(dest, ec);
+        else if (it->is_regular_file()) fs::copy_file(it->path(), dest, fs::copy_options::overwrite_existing, ec);
+        if (ec) return false;
+    }
+    if (ec) return false;
+    MakeWritable(to);
+    return true;
+}
+
+// The compiler of a downloaded .app is quarantined, and macOS holds each quarantined tool the game starts on a prompt
+// that has no window: the build would never end. The flag is cleared in place where the app's folder can be written;
+// an app opened where it was downloaded runs from a read-only translocated copy, so the compiler is copied into the data
+// folder (once for each build of the app, made writable, as the bundle's files may not be) and run from there.
+fs::path UsableCompiler(const fs::path& bundled) {
+    const fs::path clang = bundled / "clang";
+    if (!Quarantined(clang)) return bundled;
+    ClearQuarantine(bundled);
+    if (!Quarantined(clang)) return bundled;
+    std::error_code ec;
+    const fs::path copy = DataDir() / "compiler";
+    std::string stamp = std::to_string(fs::file_size(ExeDir() / platform::ExePath().filename(), ec));
+    std::string have;
+    std::getline(std::ifstream(copy / ".app-stamp"), have);
+    if (have != stamp || Quarantined(copy / "clang")) {
+        MakeWritable(copy);  // (an earlier copy may be left read only)
+        fs::remove_all(copy, ec);
+        ec.clear();
+        if (!CopyWritable(bundled, copy)) ec = std::make_error_code(std::errc::io_error);
+        if (ec) {
+            LOGE("game code: the app's compiler could not be copied to %s", copy.string().c_str());
+            return bundled;
+        }
+        ClearQuarantine(copy);
+        std::ofstream(copy / ".app-stamp") << stamp << "\n";
+    }
+    LOGW("game code: the app is quarantined and read only (opened where it was downloaded?), its compiler runs from %s",
+         copy.string().c_str());
+    return copy;
+}
+
 // in an .app the compiler is in Contents/Resources, and nothing is written into the bundle (it is signed, and a
 // translocated one is read only)
 fs::path CompilerDir() {
-    return InAppBundle() ? ExeDir().parent_path() / "Resources" / "compiler" : ExeDir() / "compiler";
+    if (!InAppBundle()) return ExeDir() / "compiler";
+    static const fs::path dir = UsableCompiler(ExeDir().parent_path() / "Resources" / "compiler");
+    return dir;
 }
 #else
 fs::path CompilerDir() { return ExeDir() / "compiler"; }
