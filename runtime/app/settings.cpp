@@ -300,6 +300,11 @@ float RenderScale(uint32_t guest_width, uint32_t guest_height) {
     float h = std::min(float(m.height), float(m.width) / aspect);
     float w = h * aspect;
     float pct = std::max(Get().render_percent, 10u) / 100.0f;  // 200 and up supersample
+#ifdef __APPLE__
+    // a Retina screen has two pixels a point: 100% is the window's size in points, as macOS shows everything, and
+    // FSR scales it to the pixels (all of them, 200%, cost twice the frame time: 29 fps in the first level on an M4)
+    if (void* window = Window()) pct /= std::max(1.0f, SDL_GetWindowPixelDensity(static_cast<SDL_Window*>(window)));
+#endif
     // never under the console's own resolution unless render_percent asks for less
     return std::max(std::max(h / vh, w / vw) * pct, std::min(pct, 1.0f));
 }
