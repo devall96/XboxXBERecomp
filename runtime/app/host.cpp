@@ -232,17 +232,14 @@ void Pace() {
 #endif
     // VSync On or Adaptive with a cap at (or over) the refresh rate: the refresh paces the frames. A timer at the
     // rounded rate (144 against a 143.9 or 144.1 Hz screen) drifts against it and every few seconds misses a refresh,
-    // a held frame on On and a tear on Adaptive
-    // (macOS: VRR is On there, see above)
-#ifdef __APPLE__
-    if (cap && (Get().vsync_mode == VSync::On || Get().vsync_mode == VSync::Adaptive ||
-                Get().vsync_mode == VSync::Vrr)) {
-#else
+    // a held frame on On and a tear on Adaptive. Not on macOS: MoltenVK's FIFO does not hold a window to the refresh
+    // (120 frames a second on a 60 Hz MacBook), so the timer keeps the cap there.
+#ifndef __APPLE__
     if (cap && (Get().vsync_mode == VSync::On || Get().vsync_mode == VSync::Adaptive)) {
-#endif
         uint32_t hz = RefreshRate();
         if (hz && cap + 1 >= hz) cap = 0;
     }
+#endif
     auto now = clock::now();
     if (!cap) {
         next = now;
