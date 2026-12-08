@@ -6,6 +6,8 @@
 #include <utility>
 #include <vector>
 
+#include "app/xbe_fixes.h"
+
 namespace input {
 struct Pad;
 }
@@ -218,6 +220,9 @@ struct GameInfo {
     // as BGRA rows packed and may change its size; false draws the console's picture
     bool (*texture_edits)(uint64_t key, uint32_t w, uint32_t h) = nullptr;
     bool (*texture_image)(uint64_t key, uint32_t& w, uint32_t& h, std::vector<uint8_t>& bgra) = nullptr;
+    // bytes a known tool changes in the xbe (xbe_fixes.h): a copy whose xbe matches the release once they are set
+    // back runs as that release, with the bytes set back; empty takes only an untouched xbe
+    std::vector<XbeByte> xbe_fixes;
 };
 extern const GameInfo kGame;
 

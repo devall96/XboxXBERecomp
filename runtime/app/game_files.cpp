@@ -139,6 +139,16 @@ bool FindGame(GameFiles& game) {
         std::string sha = Sha1(xbe);
         bool match = Runs(sha);
         LOGR("Game: %s in %s, sha1 %s%s", IMAGE_XBE, name.string().c_str(), sha.c_str(), match ? "" : ", another release");
+        if (!match) {
+            // a release's xbe a known tool patched (extract-xiso's media check): run it as the release
+            std::vector<uint8_t> undone = xbe;
+            const char* tool = UndoXbeFixes(undone, kGame.xbe_fixes);
+            if (tool && Runs(Sha1(undone))) {
+                LOGR("Game: %s in %s is the release with %s, set back", IMAGE_XBE, name.string().c_str(), tool);
+                xbe = std::move(undone);
+                match = true;
+            }
+        }
         if (match) {
             game = {assets, std::move(xbe)};
             kernel::MountDisc(std::move(disc));
