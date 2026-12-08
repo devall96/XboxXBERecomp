@@ -176,13 +176,88 @@ endif()
 # SDL's headers go to the input code alone (it is linked LINK_ONLY)
 set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${XBE_SDL_INCLUDE}")
 
+# the executable of an image: the runtime, the game's host sources and hooks, compiled against GEN's headers
+function(xbe_image_executable target GEN XBE_HASH GAME_SOURCES)
+    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    add_dependencies(${target} compiler_files)
+    # the import library of what the executable exports to its DLL goes to the compiler folder
+    set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
+    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
+    target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
+    target_compile_options(${target} PRIVATE -fno-strict-aliasing)
+    target_compile_definitions(${target} PRIVATE ${XBE_RENDERER_DEFS})
+    target_sources(${target} PRIVATE ${XBE_RENDERER_SOURCES})
+    target_include_directories(${target} SYSTEM PRIVATE ${XBE_RENDERER_INCLUDES})
+    target_link_libraries(${target} PRIVATE ${XBE_RENDERER_LIBS})
+    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus ${XBE_SDL_LIB})
+    if(WIN32)
+        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
+        target_link_libraries(${target} PRIVATE d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
+        target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
+        target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
+    else()
+        # -rdynamic (ENABLE_EXPORTS) gives the library the runtime and the overrides; lazy binding is what lets the
+        # executable start before the library exists
+        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS} pthread)
+        target_link_options(${target} PRIVATE -fuse-ld=lld -Wl,-z,lazy)
+        # the oldest glibc symbol versions where a newer glibc added its own (core/glibc_compat.h)
+        target_compile_options(${target} PRIVATE -include ${XBE_SDK_DIR}/runtime/core/glibc_compat.h)
+        set_target_properties(${target} PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
+    endif()
+endfunction()
+
+# XBE_FROM_METADATA: the executable from metadata/<game_dir> (see add_xbe_image), with no game code library
+function(add_xbe_image_from_metadata target xbe game_dir)
+    set(META ${CMAKE_CURRENT_SOURCE_DIR}/metadata/${game_dir})
+    set(GEN ${CMAKE_CURRENT_BINARY_DIR}/metadata/${game_dir})
+    foreach(file image_symbols.h x86_recomp_shared.h hook_exports.h imports.def xbe.sha1)
+        if(NOT EXISTS ${META}/${file})
+            message(FATAL_ERROR "XBE_FROM_METADATA: ${META}/${file} is missing. tools/metadata/make_metadata.py writes it.")
+        endif()
+        configure_file(${META}/${file} ${GEN}/${file} COPYONLY)
+    endforeach()
+    file(STRINGS ${META}/xbe.sha1 xbe_sha1 LIMIT_COUNT 1 REGEX "^[0-9a-f]+$")
+    string(LENGTH "${xbe_sha1}" sha_length)
+    if(NOT sha_length EQUAL 40)
+        message(FATAL_ERROR "XBE_FROM_METADATA: ${META}/xbe.sha1 holds no SHA-1")
+    endif()
+    message(STATUS "${target}: built from ${META}, no game files (xbe SHA-1 ${xbe_sha1})")
+    set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
+    file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
+    # Windows: the import library the executable delay loads its DLL through, from the import list
+    if(WIN32)
+        add_custom_command(
+            OUTPUT ${GEN}/code.lib
+            COMMAND ${XBE_LLVM_BIN}/lld-link.exe /lib /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib
+            DEPENDS ${GEN}/imports.def
+            VERBATIM)
+        add_custom_target(import_lib_${target} DEPENDS ${GEN}/code.lib)
+    endif()
+    file(GLOB GAME_SOURCES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/src/${game_dir}/*.cpp)
+    xbe_image_executable(${target} ${GEN} ${XBE_HASH} "${GAME_SOURCES}")
+    if(WIN32)
+        add_dependencies(${target} import_lib_${target})
+    endif()
+endfunction()
+
 # One executable per recompiled image: the SDK runtime, XBE_HOST_SOURCES shared by every image of the game, and
 # src/<game_dir> hooks only this image has. The image's code goes to <target>.dll beside it, which the executable delay
 # loads: built here from config/<config> (partitions as that config sets them, library = "<target>.dll"), while a
 # release leaves it out and the executable builds it from the player's xbe (runtime/app/game_code.cpp, which compiles
 # with the same flags). Expects assets/<xbe> and the config's out = "generated/<game_dir>". At run time the game may be
 # a disc image instead.
+#
+# XBE_FROM_METADATA builds the executable without the game (a release on a machine with no copy of it, such as CI):
+# from metadata/<game_dir>/, the files xbe_recomp writes that the executable compiles against (image_symbols.h,
+# x86_recomp_shared.h, hook_exports.h and imports.def: addresses, names, hooks and imports, no code or data of the
+# game) and xbe.sha1, the xbe's SHA-1. tools/metadata/make_metadata.py writes the folder once from a copy of the game
+# and check_metadata.py checks it holds nothing else. The image's code library is left out, as a release leaves it out.
+option(XBE_FROM_METADATA "build the executable from metadata/<game_dir> instead of the game's xbe" OFF)
 function(add_xbe_image target xbe config partitions game_dir)
+    if(XBE_FROM_METADATA)
+        add_xbe_image_from_metadata(${target} ${xbe} ${game_dir})
+        return()
+    endif()
     set(GEN ${CMAKE_CURRENT_SOURCE_DIR}/generated/${game_dir})
     set(GEN_SOURCES ${GEN}/x86_func_mapping.cpp)
     math(EXPR last "${partitions} - 1")
@@ -215,32 +290,8 @@ function(add_xbe_image target xbe config partitions game_dir)
     file(SHA1 ${xbe_file} xbe_sha1)
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
-    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
-    add_dependencies(${target} recompile_${target} compiler_files)
-    # the import library of what the executable exports to its DLL goes to the compiler folder
-    set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
-    target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XBE_SDK_DIR}/runtime ${GEN})
-    target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
-    target_compile_options(${target} PRIVATE -fno-strict-aliasing)
-    target_compile_definitions(${target} PRIVATE ${XBE_RENDERER_DEFS})
-    target_sources(${target} PRIVATE ${XBE_RENDERER_SOURCES})
-    target_include_directories(${target} SYSTEM PRIVATE ${XBE_RENDERER_INCLUDES})
-    target_link_libraries(${target} PRIVATE ${XBE_RENDERER_LIBS})
-    target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus ${XBE_SDL_LIB})
-    if(WIN32)
-        target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-        target_link_libraries(${target} PRIVATE d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
-        target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
-        target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll)
-    else()
-        # -rdynamic (ENABLE_EXPORTS) gives the library the runtime and the overrides; lazy binding is what lets the
-        # executable start before the library exists
-        target_link_libraries(${target} PRIVATE ${CMAKE_DL_LIBS} pthread)
-        target_link_options(${target} PRIVATE -fuse-ld=lld -Wl,-z,lazy)
-        # the oldest glibc symbol versions where a newer glibc added its own (core/glibc_compat.h)
-        target_compile_options(${target} PRIVATE -include ${XBE_SDK_DIR}/runtime/core/glibc_compat.h)
-        set_target_properties(${target} PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN")
-    endif()
+    xbe_image_executable(${target} ${GEN} ${XBE_HASH} "${GAME_SOURCES}")
+    add_dependencies(${target} recompile_${target})
 
     # without a C runtime: the executable passes on what the code calls
     add_library(${target}_code SHARED ${GEN_SOURCES})
