@@ -237,6 +237,11 @@ int main(int argc, char** argv) {
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
     logx::Init((app::DataDir() / "logs").string(), log, relaunched);
     SDL_SetHint(SDL_HINT_APP_ID, platform::Utf8(app::kGame.name).c_str());
+#ifdef __APPLE__
+    // full screen covers the screen at once, as borderless does elsewhere, instead of moving to a full-screen Space of
+    // its own: MoltenVK's frames never showed in one (a black screen while the game ran)
+    SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+#endif
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         LOGE("SDL: %s", SDL_GetError());
         return 1;
