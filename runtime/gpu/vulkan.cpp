@@ -2414,10 +2414,11 @@ void VulkanBackend::StartPipelineWorkers() {
     }
     if (keys->empty() || std::getenv("XBE_NO_PSO_AHEAD")) return;
     // point and sprite pipelines take a geometry shader: made here, once, before the workers start, and shared by them
-    // (Compile keeps the modules, so the workers don't destroy them)
+    // (Compile keeps the modules, so the workers don't destroy them). Without geometry shaders (MoltenVK) their listed
+    // vertex shader draws the quads itself and none is needed.
     VkShaderModule point_gs = VK_NULL_HANDLE, sprite_gs = VK_NULL_HANDLE;
     for (const PsoKey& k : *keys) {
-        if (k.topo != uint32_t(Topology::Points)) continue;
+        if (k.topo != uint32_t(Topology::Points) || !has_gs_) continue;
         uint64_t hash;
         VkShaderModule& gs = k.sprite ? sprite_gs : point_gs;
         if (!gs) gs = Compile(k.sprite ? SpriteHlsl() : PointHlsl(), "main", "gs_5_0", hash);
@@ -2442,7 +2443,7 @@ void VulkanBackend::StartPipelineWorkers() {
             for (size_t j; (j = next->fetch_add(1)) < keys->size();) {
                 const PsoKey& k = (*keys)[j];
                 VkShaderModule gs = VK_NULL_HANDLE;
-                if (k.topo == uint32_t(Topology::Points) && !(gs = k.sprite ? sprite_gs : point_gs)) continue;
+                if (k.topo == uint32_t(Topology::Points) && has_gs_ && !(gs = k.sprite ? sprite_gs : point_gs)) continue;
                 const std::vector<uint32_t>* vs = g_shader_disk.Find(k.vs);
                 const std::vector<uint32_t>* ps = g_shader_disk.Find(k.ps);
                 if (!vs || !ps) continue;
