@@ -20,8 +20,8 @@ struct Screen {
     HudPlace p;
     bool sheets = true;
     unsigned edge = 100;
-    void Put(float lo, float hi, float top, float bottom, bool picture = true, bool depth = false) {
-        p.Choose({lo, hi, top, bottom, depth, picture}, kW, kH, edge, sheets);
+    void Put(float lo, float hi, float top, float bottom, bool picture = true, bool depth = false, bool frame = true) {
+        p.Choose({lo, hi, top, bottom, depth, picture, frame}, kW, kH, edge, sheets);
     }
     bool Still() const { return p.placed && p.side == 0 && p.vside == 0 && p.dx == 0 && p.dy == 0; }
 };
@@ -80,6 +80,7 @@ int main() {
             s.Put(0, 1, 0, 1, false);  // the plain sheet that darkens the game
             bool still = true;
             for (const auto& b : border) {
+                s.Put(0, 1, 0, 1, false, false, false);  // another texture is cleared in between: the border is still one
                 s.Put(b[0], b[1], b[2], b[3]);
                 still = still && s.Still();
             }
@@ -104,6 +105,8 @@ int main() {
         Check(what, s.p.side == -1 && s.p.vside == -1);
     };
     hud_after("a fade (one plain colour) is no menu", [](Screen& s) { s.Put(0, 1, 0, 1, false); });
+    hud_after("a picture over the whole of another texture is no menu",
+              [](Screen& s) { s.Put(0, 1, 0, 1, true, false, false); });
     hud_after("a sheet that writes depth is no menu", [](Screen& s) { s.Put(0, 1, 0, 1, true, true); });
     hud_after("bars over part of the height are no menu", [](Screen& s) { s.Put(0, 1, 0, 0.1f); });
     hud_after("a big thing in the world is no menu", [](Screen& s) { s.Put(-223, 1615, -400, 900); });

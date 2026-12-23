@@ -1869,7 +1869,8 @@ void D3D12Backend::ChooseDrawSide(const State& s, bool writes_depth) {
     TextureDesc t;
     bool picture = game.menu_sheets && SimpleState(s, kMBlendEnable) != 0 && s.textures[0] && Describe(s.textures[0], t) &&
                    t.width * t.height > 1;
-    hud_place_.Choose({draw_x_[0], draw_x_[1], draw_y_[0], draw_y_[1], writes_depth, picture}, float(guest_w_),
+    bool frame = bound_rt_ && bound_rt_->gw == guest_w_ && bound_rt_->gh == guest_h_;
+    hud_place_.Choose({draw_x_[0], draw_x_[1], draw_y_[0], draw_y_[1], writes_depth, picture, frame}, float(guest_w_),
                       float(game.view_h ? game.view_h : guest_h_), app::Get().hud_edge, game.menu_sheets);
     draw_sided_ = hud_place_.placed;
     draw_side_ = hud_place_.side;

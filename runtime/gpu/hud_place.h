@@ -16,6 +16,7 @@ public:
         float lo, hi, top, bottom;
         bool writes_depth;
         bool picture;  // blended over the frame, with a texture of more than one texel
+        bool frame = true;  // onto the frame itself, not a texture a later draw uses (a shadow, a blur)
     };
 
     bool placed = false;  // a piece of the screen; else its vertices are positions in the world and the like
@@ -32,7 +33,8 @@ public:
     //
     // menu_sheets (GameInfo::menu_sheets): the game lays a see-through picture over the whole screen before it draws a
     // menu page, and never under its HUD. Each draw after it this frame is part of that page, which has many pieces
-    // (corners, sides, fills, words) that only fit together where the console puts them: they all stay centred. The
+    // (corners, sides, fills, words) that only fit together where the console puts them: they all stay centred. Only
+    // draws onto the frame itself can start a page. The
     // terminal's border around the page and the thin lines between its boxes come just before the sheet, after the HUD
     // and the plain sheet that darkens the game: those pieces are known by last frame's.
     void Choose(const Draw& d, float w, float h, unsigned hud_edge, bool menu_sheets) {
@@ -56,7 +58,7 @@ public:
             placed = true;
             // the screen and no more: a big thing in the world reaches past it
             bool screen = lo >= -kEdge && hi <= w + kEdge && std::fabs(top) <= kEdge && std::fabs(bottom - h) <= kEdge;
-            if (menu_sheets && screen && !d.writes_depth) {
+            if (menu_sheets && d.frame && screen && !d.writes_depth) {
                 if (d.picture && !menu_) {
                     menu_ = true;
                     border_.swap(before_);
@@ -69,7 +71,7 @@ public:
         if (lo < -kEdge || hi > w + kEdge) return;
         placed = true;
         if (menu_) return;
-        if (menu_sheets) {
+        if (menu_sheets && d.frame) {
             if (before_.size() == kMaxBorder) before_.erase(before_.begin());
             before_.push_back({lo, hi, top, bottom});
             for (const Box& b : last_border_)
