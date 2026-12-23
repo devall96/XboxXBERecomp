@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -515,6 +516,12 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
                                : std::fread(HostPtr(at), 1, chunk, f->fp);
         n += uint32_t(done);
         if (done < chunk) break;
+    }
+    if (f->fp && std::ferror(f->fp)) {
+        // (no name: a save's path can hold what the player typed)
+        LOGE("files: %s %u bytes at %llu of a file of the hard disk or game folder stopped after %u (error %d)",
+             write ? "writing" : "reading", len, (unsigned long long)pos, n, errno);
+        std::clearerr(f->fp);
     }
     f->pos = pos + n;
     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full
