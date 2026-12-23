@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -106,30 +108,68 @@ static uint32_t ReadOnce(intptr_t file, uint64_t at, void* out, uint32_t len, in
 static intptr_t OpenRead(const std::filesystem::path& path) { return open(path.c_str(), O_RDONLY | O_CLOEXEC); }
 #endif
 
+// not an error but the file's end: an image cut short stays short
+static bool AtEnd(int error) {
+#ifdef _WIN32
+    return error == 0 || error == ERROR_HANDLE_EOF;
+#else
+    return error == 0;
+#endif
+}
+
 // A title told that a read failed takes its disc for damaged, and many then stop for good. So a failed read is tried
 // again on the file opened anew: a drive that was away for a moment is back under a new handle, the old one stays dead.
-uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
+// The game's own reads (wait) go on trying for patience_ms, for an image another program has locked or a drive that
+// wakes up: to the game that is a slow disc. One that stays away costs that time once, until a read works again.
+uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len, bool wait) const {
+    using Clock = std::chrono::steady_clock;
     int error = 0;
     uint32_t got = ReadOnce(file_, at, out, len, error);
-    if (got == len) return got;
-    int first = error;
-    uint32_t again = 0;
-    intptr_t file = OpenRead(path_);
-    if (file != -1) {
-        again = ReadOnce(file, at, out, len, error);
-        CloseRead(file);
+    if (got == len) {
+        if (gave_up_.load(std::memory_order_relaxed)) gave_up_ = false;
+        return got;
     }
     static std::atomic<int> lines{0};
+    const auto pos = (unsigned long long)at;
+    const int first = error;
+    const auto start = Clock::now();
+    auto waited = [&] { return int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count()); };
+    wait = wait && !gave_up_;
+    bool opened = false, told = false;
+    uint32_t again = 0;
+    for (;;) {
+        intptr_t file = OpenRead(path_);
+        opened = file != -1;
+        again = 0;
+        if (opened) {
+            again = ReadOnce(file, at, out, len, error);
+            CloseRead(file);
+        }
+        if (again == len || (opened && AtEnd(error)) || !wait) break;
+        if (waited() >= patience_ms) {
+            gave_up_ = true;
+            break;
+        }
+        if (!told && lines++ < 20) {
+            LOGR("disc image: reading %u bytes at %llu failed (system error %d), trying for up to %d s", len, pos, first,
+                 patience_ms / 1000);
+            logx::Flush();
+        }
+        told = true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+    if (again == len) gave_up_ = false;
     if (lines++ < 20) {
-        const auto pos = (unsigned long long)at;
         if (again == len)
-            LOGR("disc image: reading %u bytes at %llu failed (system error %d), a second try worked", len, pos, first);
-        else if (file == -1)
-            LOGE("disc image: reading %u bytes at %llu failed (system error %d) and the file no longer opens. The game "
-                 "may stop here. Is its drive connected?", len, pos, first);
+            LOGR("disc image: reading %u bytes at %llu failed (system error %d), another try worked after %d ms", len, pos,
+                 first, waited());
+        else if (!opened)
+            LOGE("disc image: reading %u bytes at %llu failed (system error %d) and the file no longer opens, tried for "
+                 "%d ms. The game may stop here. Is its drive connected?", len, pos, first, waited());
         else
-            LOGE("disc image: reading %u bytes at %llu failed twice (system error %d, then %d; 0 is the file's end). The "
-                 "game may stop here. Is the image complete?", len, pos, first, error);
+            LOGE("disc image: reading %u bytes at %llu failed (system error %d, then %d; 0 is the file's end), tried for "
+                 "%d ms. The game may stop here. Is the image complete, or does another program use it?", len, pos, first,
+                 error, waited());
         logx::Flush();
     }
     return again;
@@ -168,7 +208,7 @@ bool Disc::ReadDir(Entry& dir, int depth) {
     if (!dir.size) return true;
     if (depth > 32 || dir.size > kMaxTable) return false;
     std::vector<uint8_t> table(dir.size);
-    if (ReadAt(dir.offset, table.data(), dir.size) != dir.size) return false;
+    if (ReadAt(dir.offset, table.data(), dir.size, false) != dir.size) return false;
     std::vector<bool> seen(dir.size / 4 + 1);
     std::vector<uint32_t> todo{0};
     while (!todo.empty()) {
@@ -226,14 +266,14 @@ const Disc::Entry* Disc::Find(std::string_view path) const {
 
 uint32_t Disc::Read(const Entry& file, uint64_t pos, void* out, uint32_t len) const {
     if (file.dir || pos >= file.size) return 0;
-    return ReadAt(file.offset + pos, out, uint32_t(std::min<uint64_t>(len, file.size - pos)));
+    return ReadAt(file.offset + pos, out, uint32_t(std::min<uint64_t>(len, file.size - pos)), true);
 }
 
 bool Disc::Load(std::string_view path, std::vector<uint8_t>& out) const {
     const Entry* e = Find(path);
     if (!e || e->dir) return false;
     out.resize(e->size);
-    return Read(*e, 0, out.data(), e->size) == e->size;
+    return ReadAt(e->offset, out.data(), e->size, false) == e->size;
 }
 
 void MountDisc(std::unique_ptr<Disc> disc) { g_mounted = std::move(disc); }

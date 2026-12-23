@@ -1,7 +1,9 @@
-// A disc image read that fails once is tried again on the file opened anew; one that keeps failing says so.
+// A disc image read that fails is tried again on the file opened anew, the game's own for a while; one that keeps
+// failing says so, and doesn't make every later read wait.
 // Linux and macOS (it stands in for pread), no game files needed: it makes its own tiny image.
 //   clang++ -std=c++20 -Iruntime tests/disc_read_test.cpp runtime/kernel/disc.cpp
 #include <cerrno>
+#include <chrono>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -14,12 +16,18 @@
 #include "core/log.h"
 #include "kernel/disc.h"
 
+using Clock = std::chrono::steady_clock;
 static int g_fail = 0;  // reads to fail
+static Clock::time_point g_away;  // and all until then
 static int g_errors = 0, g_reports = 0;
 
 extern "C" ssize_t pread(int fd, void* out, size_t n, off_t at) {
     if (g_fail > 0) {
         g_fail--;
+        errno = EIO;
+        return -1;
+    }
+    if (Clock::now() < g_away) {
         errno = EIO;
         return -1;
     }
@@ -79,8 +87,36 @@ int main() {
             std::fill(got.begin(), got.end(), 0);
             g_fail = 1;
             check(disc.Read(*e, 0, got.data(), kSize) == kSize && whole(), "a read that fails once still gives the data");
-            g_fail = 1000;
-            check(disc.Read(*e, 0, got.data(), kSize) == 0 && g_errors > 0, "one that keeps failing is in the log");
+            check(g_errors == 0, "  and is no error in the log");
+            auto ms = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
+            auto away = [](int n) { g_away = Clock::now() + std::chrono::milliseconds(n); };
+            disc.patience_ms = 3000;
+            std::fill(got.begin(), got.end(), 0);
+            away(700);
+            auto t = Clock::now();
+            check(disc.Read(*e, 0, got.data(), kSize) == kSize && whole() && ms(t) >= 700 && ms(t) < 2500 && !g_errors,
+                  "an image that is away for a while: the read waits and gives the data");
+            std::vector<uint8_t> xbe;
+            away(700);
+            t = Clock::now();
+            check(!disc.Load("a.dat", xbe) && ms(t) < 400, "a whole file for the setup does not wait");
+            g_away = {};
+            g_errors = 0;
+            disc.patience_ms = 500;
+            away(60000);
+            t = Clock::now();
+            check(disc.Read(*e, 0, got.data(), kSize) == 0 && ms(t) >= 500 && ms(t) < 2000 && g_errors == 1,
+                  "one that stays away ends the wait and is in the log");
+            t = Clock::now();
+            check(disc.Read(*e, 0, got.data(), kSize) == 0 && ms(t) < 400, "the next read does not wait again");
+            g_away = {};
+            check(disc.Read(*e, 0, got.data(), kSize) == kSize && whole(), "back again it reads at once");
+            away(200);
+            check(disc.Read(*e, 0, got.data(), kSize) == kSize && whole(), "and a later outage is waited for as before");
+            disc.patience_ms = 3000;
+            std::filesystem::resize_file(path, uint64_t(kFile) * kSector + 100);
+            t = Clock::now();
+            check(disc.Read(*e, 0, got.data(), kSize) == 100 && ms(t) < 400, "an image cut short is no outage");
         }
     }
     std::filesystem::remove(path);
