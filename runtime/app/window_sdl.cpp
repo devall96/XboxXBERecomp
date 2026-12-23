@@ -322,9 +322,7 @@ int main(int argc, char** argv) {
                 if (ImGui::GetCurrentContext()) ImGui_ImplSDL3_ProcessEvent(&e);
             }
             app::OnEvent(e);
-#ifdef __APPLE__
             input::OnDeviceEvent(e);
-#endif
         } while (running && SDL_PollEvent(&e));
     }
     logx::Flush();
