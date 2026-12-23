@@ -87,6 +87,7 @@ void ApplyNow() {
     if (g_mode_changed) {
         ChangeDisplaySettingsExW(mi.szDevice, nullptr, nullptr, 0, nullptr);
         g_mode_changed = false;
+        GetMonitorInfoW(mon, &mi);  // the desktop's size again, not the mode's
     }
     Mode out = Output();
     LONG_PTR visible = IsWindowVisible(g_hwnd) ? WS_VISIBLE : 0;  // a window held back for a splash or handover stays so
@@ -161,6 +162,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (wp) ApplyNow();
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
+            return 0;
+        case WM_DPICHANGED:
+            // sizes are set in pixels. Left to Windows, a window going from a full screen mode (always 100%) back to a
+            // desktop at 150% grew by half after ApplyNow had set it
             return 0;
         case WM_CLOSE:
             DestroyWindow(hwnd);
