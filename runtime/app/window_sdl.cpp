@@ -19,6 +19,7 @@
 
 #include "app/app.h"
 #include "app/win32_compat.h"
+#include "app/window_fit.h"
 #include "core/input.h"
 #include "core/log.h"
 #include "core/platform.h"
@@ -96,6 +97,8 @@ void DumpThreads() {
         }
 }
 
+WindowFit g_fit;  // event thread only
+
 // event thread only. Fullscreen and borderless take the desktop (SDL's fullscreen without a mode change, which a
 // Wayland compositor gives anyway); a set resolution in Fullscreen asks for the closest mode.
 void ApplyNow() {
@@ -105,10 +108,9 @@ void ApplyNow() {
         SDL_SetWindowFullscreen(g_window, false);
         SDL_SetWindowBordered(g_window, true);
         SDL_SetWindowResizable(g_window, true);
-        // the setting is in pixels, the window's size in the desktop's units
-        float k = SDL_GetWindowDisplayScale(g_window);
-        if (k <= 0) k = 1;
-        SDL_SetWindowSize(g_window, int(out.width / k + 0.5f), int(out.height / k + 0.5f));
+        WindowFit::Size size = g_fit.Start(out.width, out.height, SDL_GetWindowPixelDensity(g_window),
+                                           SDL_GetWindowFlags(g_window) & SDL_WINDOW_INPUT_FOCUS);
+        SDL_SetWindowSize(g_window, size.width, size.height);
         SDL_SetWindowPosition(g_window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     } else {
         const SDL_DisplayMode* mode = nullptr;
@@ -119,9 +121,17 @@ void ApplyNow() {
                                                     true, &closest))
                 mode = &closest;
         }
+        g_fit.Stop();
         SDL_SetWindowFullscreenMode(g_window, mode);
         SDL_SetWindowFullscreen(g_window, true);
     }
+}
+
+void FitOnScale(const SDL_Event& e) {
+    if (e.window.windowID != SDL_GetWindowID(g_window)) return;
+    WindowFit::Size size;
+    if (g_fit.Changed(SDL_GetWindowPixelDensity(g_window), e.type == SDL_EVENT_WINDOW_FOCUS_GAINED, size))
+        SDL_SetWindowSize(g_window, size.width, size.height);
 }
 
 void Show() {
@@ -188,7 +198,12 @@ void OnEvent(const SDL_Event& e) {
             Message(WM_KILLFOCUS, 0, 0);
             Message(WM_ACTIVATE, WA_INACTIVE, 0);
             break;
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+        case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
+            FitOnScale(e);
+            break;
         case SDL_EVENT_WINDOW_FOCUS_GAINED:
+            FitOnScale(e);
             Message(WM_ACTIVATE, WA_ACTIVE, 0);
             break;
         default:
