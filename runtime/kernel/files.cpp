@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -69,6 +70,12 @@ fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
     return cur;
 }
 
+// a failed transfer or close in the log, the first ones only: a title may try the same one again and again
+bool LogFileError() {
+    static std::atomic<int> lines{0};
+    return lines++ < 20;
+}
+
 struct File : Object {
     fs::path host;
     std::string xbox;
@@ -84,7 +91,9 @@ struct File : Object {
     std::mutex io;  // threads sharing a handle: seek and transfer stay together
     File() : Object(ObjType::File) {}
     ~File() override {
-        if (fp) std::fclose(fp);
+        // what was written last may reach the disk only now
+        if (fp && std::fclose(fp) != 0 && LogFileError())
+            LOGE("files: closing a file of the hard disk or game folder failed (error %d), its last part may be missing", errno);
         if (delete_on_close) {
             std::error_code ec;
             fs::remove(host, ec);
@@ -519,8 +528,9 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     }
     if (f->fp && std::ferror(f->fp)) {
         // (no name: a save's path can hold what the player typed)
-        LOGE("files: %s %u bytes at %llu of a file of the hard disk or game folder stopped after %u (error %d)",
-             write ? "writing" : "reading", len, (unsigned long long)pos, n, errno);
+        if (LogFileError())
+            LOGE("files: %s %u bytes at %llu of a file of the hard disk or game folder stopped after %u (error %d)",
+                 write ? "writing" : "reading", len, (unsigned long long)pos, n, errno);
         std::clearerr(f->fp);
     }
     f->pos = pos + n;
