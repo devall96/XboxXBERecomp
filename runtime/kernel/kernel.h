@@ -158,7 +158,7 @@ struct Thread : Object {
     std::mutex apc_lock;
     std::deque<std::array<uint32_t, 4>> apcs;  // routine, arg1, arg2, arg3
     std::condition_variable resume_cv;
-    X86Context* ctx = nullptr;
+    X86Context* ctx = nullptr;  // on its own host stack, null again once it exits; other threads: LogThreadStacks
     Thread() : Object(ObjType::Thread) {}
 };
 using ThreadRef = std::shared_ptr<Thread>;
@@ -180,6 +180,8 @@ void SuspendPoint();           // blocks the current thread while it is suspende
 bool RunApcs(Thread& t);
 void QueueApc(Thread& t, uint32_t routine, uint32_t a1, uint32_t a2, uint32_t a3);
 std::vector<ThreadRef> Threads();
+// every running title thread's place in its code, each under a line that starts with before
+void LogThreadStacks(const char* before, int words);
 
 // files
 void MountDefaults(const std::string& game_dir, const std::string& data_dir);

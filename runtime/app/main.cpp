@@ -74,11 +74,7 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
 
 void DumpThreads() {
     gpu::g_capture = true;
-    for (auto& t : kernel::Threads())
-        if (t->ctx) {
-            LOGI("thread %X", t->id);
-            kernel::LogGuestStack(*t->ctx, 32);
-        }
+    kernel::LogThreadStacks("thread", 32);
 }
 
 // window thread only

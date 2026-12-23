@@ -55,6 +55,9 @@ void SetupGuestBlocks(Thread& t, uint32_t stack_size, uint32_t tls_size) {
     W32(e + 0x12C, t.id);                       // ETHREAD.UniqueThread
 }
 
+// held while a thread's context is set, taken away or read by another thread: it is gone with the thread's host stack
+std::mutex g_ctx_lock;
+
 void InitContext(Thread& t, X86Context& ctx) {
     std::memset(&ctx, 0, sizeof(ctx));
     ctx.esp = (t.tls & ~15u) - 16;
@@ -62,6 +65,7 @@ void InitContext(Thread& t, X86Context& ctx) {
     ctx.fcw = 0x27F;  // x87 53 bit precision, exceptions masked
     ctx.mxcsr = 0x1F80;  // SSE exceptions masked, round to nearest
     ctx.thread_handle = 0;
+    std::lock_guard<std::mutex> lock(g_ctx_lock);
     t.ctx = &ctx;
 }
 
@@ -78,6 +82,10 @@ void Unregister(Thread* t) {
 
 void MarkExited(Thread& t, uint32_t code) {
     t.exit_code = code;
+    {
+        std::lock_guard<std::mutex> lock(g_ctx_lock);
+        t.ctx = nullptr;
+    }
     std::lock_guard<std::mutex> lock(DispatchLock());
     SetSignal(t, 1);
     SignalChanged();
@@ -97,6 +105,15 @@ X86Context& CurrentContext() { return *t_current->ctx; }
 std::vector<ThreadRef> Threads() {
     std::lock_guard<std::mutex> lock(g_threads_lock);
     return g_threads;
+}
+
+void LogThreadStacks(const char* before, int words) {
+    for (auto& t : Threads()) {
+        std::lock_guard<std::mutex> lock(g_ctx_lock);
+        if (!t->ctx) continue;
+        LOGR("%s %X", before, t->id);
+        LogGuestStack(*t->ctx, words);
+    }
 }
 
 struct StartInfo {

@@ -93,11 +93,7 @@ void Report(int64_t still) {
     }
     logx::Flush();
     // the title's own place in its code, after the lines above are safely written
-    for (auto& t : kernel::Threads())
-        if (t->ctx) {
-            LOGR("stall:   console thread %X", t->id);
-            kernel::LogGuestStack(*t->ctx, 48);
-        }
+    kernel::LogThreadStacks("stall:   console thread", 48);
     logx::Flush();
 }
 
