@@ -64,6 +64,7 @@
 #include "core/stall.h"
 #include "gpu/backend.h"
 #include "gpu/dxgi_format.h"
+#include "gpu/hud_place.h"
 #include "gpu/shaders.h"
 #include "gpu/spirv.h"
 #include "gpu/texture.h"
@@ -793,21 +794,17 @@ private:
     VkPipeline MakePipeline(const PsoKey& k, VkShaderModule vs, VkShaderModule ps, VkShaderModule gs);
     float TargetScale() const;
     void FillWideConstants(DrawConstants& c) const;
-    void MeasureDrawX(const Assembled& a, bool writes_depth);
+    void MeasureDrawX(const State& s, const Assembled& a, bool writes_depth);
     float draw_y_[2] = {1, 0};
     float draw_x_[2] = {1, 0};
-    void ChooseDrawSide(bool writes_depth);
+    void ChooseDrawSide(const State& s, bool writes_depth);
     bool DrawIs2D(const State& s, const Assembled& a, bool writes_depth) const;
     float draw_side_ = 0, draw_vside_ = 0;
     float draw_dx_ = 0, draw_dy_ = 0;
     bool HudPlacing() const;
     bool draw_sided_ = false;
     bool draw_ui_ = false;
-    struct SidedPiece {
-        float lo, hi, top, bottom, side, vside, dx, dy;
-    };
-    std::vector<SidedPiece> sided_;
-    std::vector<SidedPiece> prev_sided_;
+    HudPlace hud_place_;
     bool PresentPost(VTarget& t, const float uv[4], const VkViewport& vp);
     bool EnsurePresentPipelines();
     bool EnsureMid(uint32_t w, uint32_t h);
@@ -2497,94 +2494,21 @@ bool VulkanBackend::HudPlacing() const {
     return wide_ != 1.0f || s.hud_edge > 0 || !s.hud_visible;
 }
 
-void VulkanBackend::ChooseDrawSide(bool writes_depth) {
-    draw_sided_ = false;
-    draw_side_ = 0;
-    draw_vside_ = 0;
-    draw_dx_ = draw_dy_ = 0;
-    float lo = draw_x_[0], hi = draw_x_[1], top = draw_y_[0], bottom = draw_y_[1];
-    if (lo > hi) return;
-    float w = float(guest_w_), h = float(app::kGame.view_h ? app::kGame.view_h : guest_h_);
-    constexpr float kUnitSlack = 0.05f;
-    if (lo >= -kUnitSlack && hi <= 1 + kUnitSlack) {
-        lo *= w;
-        hi *= w;
-        top *= h;
-        bottom *= h;
-    }
-    constexpr float kEdge = 1.0f;
-    if (lo <= kEdge && hi >= w - kEdge) {
-        draw_side_ = 2;
-        draw_sided_ = true;
-        return;
-    }
-    if (lo < -kEdge || hi > w + kEdge) return;
-    draw_sided_ = true;
-    constexpr float kNearEdge = 0.2f, kHalfPlus = 0.6f, kSlack = 2.0f;
-    if (lo < w * kNearEdge && hi < w * kHalfPlus) draw_side_ = -1;
-    else if (hi > w * (1 - kNearEdge) && lo > w * (1 - kHalfPlus)) draw_side_ = 1;
-    if (top < h * kNearEdge && bottom < h * kHalfPlus) draw_vside_ = -1;
-    else if (bottom > h * (1 - kNearEdge) && top > h * (1 - kHalfPlus)) draw_vside_ = 1;
-    constexpr float kMarginX = 32, kMarginY = 18, kGap = 6;
-    float edge = app::Get().hud_edge / 100.0f;
-    auto move = [&](float margin, float distance) { return std::max(0.0f, std::min(margin * edge, distance - kGap)); };
-    if (draw_side_ == -1) draw_dx_ = move(kMarginX, lo);
-    if (draw_side_ == 1) draw_dx_ = move(kMarginX, w - hi);
-    if (draw_vside_ == -1) draw_dy_ = move(kMarginY, top);
-    if (draw_vside_ == 1) draw_dy_ = move(kMarginY, h - bottom);
-    bool inside = false;
-    for (const auto* list : {&sided_, &prev_sided_}) {
-        for (const SidedPiece& p : *list)
-            if (lo >= p.lo - kSlack && hi <= p.hi + kSlack && top >= p.top - kSlack && bottom <= p.bottom + kSlack) {
-                draw_side_ = p.side;
-                draw_vside_ = p.vside;
-                draw_dx_ = p.dx;
-                draw_dy_ = p.dy;
-                inside = true;
-                break;
-            }
-        if (inside) break;
-    }
-    constexpr float kBeside = 16.0f;
-    for (const auto* list : {&sided_, &prev_sided_}) {
-        if (inside || draw_side_ != 0) break;
-        for (const SidedPiece& p : *list) {
-            float overlap = std::min(bottom, p.bottom) - std::max(top, p.top);
-            float shorter = std::min(bottom - top, p.bottom - p.top);
-            float gap = std::max(p.lo - hi, lo - p.hi);
-            if (p.side == 0 && shorter > 0 && overlap >= shorter * 0.5f && gap <= kBeside) {
-                draw_vside_ = p.vside;
-                draw_dy_ = p.dy;
-                inside = true;
-                break;
-            }
-        }
-    }
-    constexpr size_t kMaxPieces = 256;
-    constexpr float kMaxCarrier = 0.55f, kMaxCarrierH = 0.25f;
-    float hh = std::fabs(bottom - top);
-    if ((draw_side_ == 0 && draw_vside_ == 0) || writes_depth || hi - lo > w * kMaxCarrier || hh > h * kMaxCarrierH)
-        return;
-    constexpr float kTouch = 4.0f;
-    SidedPiece piece{lo, hi, top, bottom, draw_side_, draw_vside_, draw_dx_, draw_dy_};
-    for (auto it = sided_.begin(); it != sided_.end();) {
-        bool touches = it->side == piece.side && it->vside == piece.vside && it->lo <= piece.hi + kTouch &&
-                       piece.lo <= it->hi + kTouch && it->top <= piece.bottom + kTouch && piece.top <= it->bottom + kTouch;
-        float merged = std::max(it->hi, piece.hi) - std::min(it->lo, piece.lo);
-        float merged_h = std::max(it->bottom, piece.bottom) - std::min(it->top, piece.top);
-        if (touches && merged <= w * kMaxCarrier && merged_h <= h * kMaxCarrierH) {
-            piece = {std::min(it->lo, piece.lo), std::max(it->hi, piece.hi), std::min(it->top, piece.top),
-                     std::max(it->bottom, piece.bottom), piece.side, piece.vside, std::min(it->dx, piece.dx),
-                     std::min(it->dy, piece.dy)};
-            it = sided_.erase(it);
-        } else {
-            ++it;
-        }
-    }
-    if (sided_.size() < kMaxPieces) sided_.push_back(piece);
+void VulkanBackend::ChooseDrawSide(const State& s, bool writes_depth) {
+    const app::GameInfo& game = app::kGame;
+    TextureDesc t;
+    bool picture = game.menu_sheets && SimpleState(s, kMBlendEnable) != 0 && s.textures[0] && Describe(s.textures[0], t) &&
+                   t.width * t.height > 1;
+    hud_place_.Choose({draw_x_[0], draw_x_[1], draw_y_[0], draw_y_[1], writes_depth, picture}, float(guest_w_),
+                      float(game.view_h ? game.view_h : guest_h_), app::Get().hud_edge, game.menu_sheets);
+    draw_sided_ = hud_place_.placed;
+    draw_side_ = hud_place_.side;
+    draw_vside_ = hud_place_.vside;
+    draw_dx_ = hud_place_.dx;
+    draw_dy_ = hud_place_.dy;
 }
 
-void VulkanBackend::MeasureDrawX(const Assembled& a, bool writes_depth) {
+void VulkanBackend::MeasureDrawX(const State& s, const Assembled& a, bool writes_depth) {
     draw_x_[0] = draw_y_[0] = 1;
     draw_x_[1] = draw_y_[1] = 0;
     draw_sided_ = false;
@@ -2620,7 +2544,7 @@ void VulkanBackend::MeasureDrawX(const Assembled& a, bool writes_depth) {
         draw_y_[0] = top;
         draw_y_[1] = bottom;
     }
-    if (HudPlacing()) ChooseDrawSide(writes_depth);
+    if (HudPlacing()) ChooseDrawSide(s, writes_depth);
 }
 
 bool VulkanBackend::DrawIs2D(const State& s, const Assembled& a, bool writes_depth) const {
@@ -3652,7 +3576,7 @@ void VulkanBackend::Draw(const State& s, uint32_t prim, uint32_t start, uint32_t
 
     DrawTextures stages;
     bool writes_depth = s.rs[kRsZEnable] != 0 && SimpleState(s, kMZWriteEnable) != 0;
-    MeasureDrawX(a, writes_depth);
+    MeasureDrawX(s, a, writes_depth);
     draw_ui_ = DrawIs2D(s, a, writes_depth);
     if (!BindStageTexturesAndTargets(s, stages)) return;
     PixelKey pk = MakePixelKey(s, stages.info);
@@ -4325,8 +4249,7 @@ void VulkanBackend::Present(const Surface& front) {
 
     presents_++;
     presents_seen_.store(presents_);
-    prev_sided_.swap(sided_);
-    sided_.clear();
+    hud_place_.EndFrame();
     WriteFrameTime();
     frame_++;
     ReleaseOldTextures();
