@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "audio/audio.h"
+#include "audio/stuck.h"
 #include "core/log.h"
 
 namespace audio {
@@ -203,6 +204,8 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     constexpr uint32_t kSlots = kMaxQueued + 1;
     std::vector<float> bufs(kSlots * kFrames * kChannels);
     uint32_t depth = kMinQueued;
+    std::vector<float> unheard(kFrames * kChannels);
+    Stuck stuck;
     for (uint32_t n = 0;;) {
         if (g_device.lost) return;
         if (g_mode_changed.exchange(false)) ApplyMatrix(out);
@@ -213,7 +216,11 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             depth++;
             LOGI("audio: output starved, queueing %u ms", depth * 10);
         }
+        // (every buffer sent less those still queued: how many it played)
+        bool was = stuck.Now(), due = stuck.Due(n - st.BuffersQueued, Stuck::Clock::now());
+        if (stuck.Now() != was) LOGR("audio: the output device %s", was ? "takes sound again" : "takes no more sound");
         if (st.BuffersQueued >= depth) {
+            if (due) render(unheard.data(), kFrames);
             Sleep(2);
             continue;
         }

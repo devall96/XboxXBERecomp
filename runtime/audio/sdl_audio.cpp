@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "audio/audio.h"
+#include "audio/stuck.h"
 #include "core/log.h"
 #include "core/platform.h"
 
@@ -87,6 +88,8 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
     std::vector<float> mix(kFrames * kChannels), stereo(kFrames * 2);
     const int block = int(kFrames * sizeof(float));
     uint32_t depth = kMinQueued;
+    Stuck stuck;
+    uint64_t sent = 0;  // bytes
     for (bool started = false;;) {
         if (g_mode_changed.exchange(false)) Choose(out);
         int queued = SDL_GetAudioStreamQueued(out.stream);
@@ -96,7 +99,10 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             depth++;
             LOGI("audio: output starved, queueing %u ms", depth * 10);
         }
+        bool was = stuck.Now(), due = stuck.Due(sent - uint64_t(queued), Stuck::Clock::now());
+        if (stuck.Now() != was) LOGR("audio: the output device %s", was ? "takes sound again" : "takes no more sound");
         if (queued >= int(depth) * block * out.channels) {
+            if (due) render(mix.data(), kFrames);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             continue;
         }
@@ -107,6 +113,7 @@ void Pump(Output& out, const std::function<void(float*, uint32_t)>& render) {
             Fold(mix.data(), stereo.data(), kFrames, g_mono);
             SDL_PutAudioStreamData(out.stream, stereo.data(), block * 2);
         }
+        sent += uint64_t(block * out.channels);
         started = true;
     }
 }

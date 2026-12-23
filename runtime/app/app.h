@@ -212,6 +212,9 @@ struct GameInfo {
     uint32_t view_w = 0, view_h = 0;
     // the game widens its own 3D view by WideFactor() (a hook on its projection), which allows Wide::Expand
     bool expands = false;
+    // the game lays a see-through picture over the whole screen (its terminal's scanlines) before the pieces of a menu
+    // page and never under its HUD: what it draws after that stays together, not at the edges (gpu/hud_place.h)
+    bool menu_sheets = false;
     // a render target's host pixels per console pixel in place of the render scale (a shadow map drawn finer), 0 for
     // the render scale; data is the surface's virtual address, a depth target shares its colour target's size
     float (*target_scale)(uint32_t data, uint32_t gw, uint32_t gh, bool depth, float render_scale) = nullptr;

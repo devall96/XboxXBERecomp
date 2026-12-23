@@ -1,6 +1,7 @@
 #include "kernel/disc.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cctype>
 #include <cstring>
 
@@ -13,9 +14,12 @@
 #endif
 #include <windows.h>
 #else
+#include <cerrno>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
+
+#include "core/log.h"
 
 namespace kernel {
 
@@ -55,16 +59,22 @@ Disc::~Disc() {
     CloseHandle(HANDLE(file_));
 }
 
+static void CloseRead(intptr_t file) { CloseHandle(HANDLE(file)); }
+
 // each read carries its own position, so threads reading at once do not queue on one handle
-uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
+static uint32_t ReadOnce(intptr_t file, uint64_t at, void* out, uint32_t len, int& error) {
     thread_local HANDLE event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     OVERLAPPED o{};
     o.Offset = DWORD(at);
     o.OffsetHigh = DWORD(at >> 32);
     o.hEvent = event;
     DWORD got = 0;
-    if (!ReadFile(HANDLE(file_), out, len, nullptr, &o) && GetLastError() != ERROR_IO_PENDING) return 0;
-    if (!GetOverlappedResult(HANDLE(file_), &o, &got, TRUE)) return 0;
+    error = 0;
+    if ((!ReadFile(HANDLE(file), out, len, nullptr, &o) && GetLastError() != ERROR_IO_PENDING) ||
+        !GetOverlappedResult(HANDLE(file), &o, &got, TRUE)) {
+        error = int(GetLastError());
+        return 0;
+    }
     return got;
 }
 
@@ -77,11 +87,16 @@ Disc::~Disc() {
     if (file_ != -1) close(int(file_));
 }
 
+static void CloseRead(intptr_t file) { close(int(file)); }
+
 // pread carries its own position, so threads reading at once do not queue on one descriptor
-uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
+static uint32_t ReadOnce(intptr_t file, uint64_t at, void* out, uint32_t len, int& error) {
     uint32_t got = 0;
+    error = 0;
     while (got < len) {
-        ssize_t n = pread(int(file_), static_cast<uint8_t*>(out) + got, len - got, off_t(at + got));
+        ssize_t n = pread(int(file), static_cast<uint8_t*>(out) + got, len - got, off_t(at + got));
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) error = errno;
         if (n <= 0) break;
         got += uint32_t(n);
     }
@@ -90,6 +105,35 @@ uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
 
 static intptr_t OpenRead(const std::filesystem::path& path) { return open(path.c_str(), O_RDONLY | O_CLOEXEC); }
 #endif
+
+// A title told that a read failed takes its disc for damaged, and many then stop for good. So a failed read is tried
+// again on the file opened anew: a drive that was away for a moment is back under a new handle, the old one stays dead.
+uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len) const {
+    int error = 0;
+    uint32_t got = ReadOnce(file_, at, out, len, error);
+    if (got == len) return got;
+    int first = error;
+    uint32_t again = 0;
+    intptr_t file = OpenRead(path_);
+    if (file != -1) {
+        again = ReadOnce(file, at, out, len, error);
+        CloseRead(file);
+    }
+    static std::atomic<int> lines{0};
+    if (lines++ < 20) {
+        const auto pos = (unsigned long long)at;
+        if (again == len)
+            LOGR("disc image: reading %u bytes at %llu failed (system error %d), a second try worked", len, pos, first);
+        else if (file == -1)
+            LOGE("disc image: reading %u bytes at %llu failed (system error %d) and the file no longer opens. The game "
+                 "may stop here. Is its drive connected?", len, pos, first);
+        else
+            LOGE("disc image: reading %u bytes at %llu failed twice (system error %d, then %d; 0 is the file's end). The "
+                 "game may stop here. Is the image complete?", len, pos, first, error);
+        logx::Flush();
+    }
+    return again;
+}
 
 bool Disc::Open(const std::filesystem::path& path, std::string& error) {
     path_ = path;
@@ -100,7 +144,8 @@ bool Disc::Open(const std::filesystem::path& path, std::string& error) {
     }
     for (uint64_t base : kPartitions) {
         uint8_t volume[kSector];
-        if (ReadAt(base + kVolume, volume, kSector) != kSector || std::memcmp(volume, kMagic, kMagicSize) != 0 ||
+        int none;  // no disc image, or one without a video partition, ends before some of these
+        if (ReadOnce(file_, base + kVolume, volume, kSector, none) != kSector || std::memcmp(volume, kMagic, kMagicSize) != 0 ||
             std::memcmp(volume + 0x7EC, kMagic, kMagicSize) != 0)
             continue;
         base_ = base;
