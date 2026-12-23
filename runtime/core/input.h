@@ -1,7 +1,7 @@
 #pragma once
 #include <cstdint>
 
-#ifdef __APPLE__
+#ifndef _WIN32
 union SDL_Event;
 #endif
 
@@ -22,7 +22,7 @@ uint16_t HeldOnAnyController();  // face buttons as XINPUT_GAMEPAD_A/B/X/Y masks
 // the controller on that port, then GameInfo::pad
 Pad Poll(int port);
 void Rumble(int port, uint16_t left, uint16_t right);
-#ifdef __APPLE__
+#ifndef _WIN32
 void OnDeviceEvent(const SDL_Event& e);  // main thread: a controller plugged in or out
 #endif
 

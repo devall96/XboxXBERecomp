@@ -12,6 +12,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "core/stall.h"
 
 namespace input {
 
@@ -77,9 +78,11 @@ void MapUnknownJoystick(SDL_JoystickID id) {
 }
 
 // once a millisecond at most, however many ports and threads read
-#ifdef __APPLE__
-// macOS: the event queue is the main thread's (Cocoa refuses to be pumped from any other), which hands the
-// controllers' arrivals to OnDeviceEvent; the guest's threads only read the controllers' state afresh
+#ifndef _WIN32
+// macOS and Linux: the event queue is the main thread's, which hands the controllers' arrivals to OnDeviceEvent; the
+// guest's threads only read the controllers' state afresh. Cocoa refuses to be pumped from any other thread, and on
+// Linux a guest thread emptying the queue took the window's events with it: a close, a key, or the one that opens the
+// game window, which the render thread waits on
 void UpdatePads() {
     static uint64_t last = 0;
     uint64_t now = SDL_GetTicks();
@@ -105,7 +108,7 @@ void UpdatePads() {
 
 }  // namespace
 
-#ifdef __APPLE__
+#ifndef _WIN32
 void OnDeviceEvent(const SDL_Event& e) {
     if (!g_sdl) return;
     std::lock_guard lock(g_lock);
@@ -160,6 +163,8 @@ void Init() {
 Pad Poll(int port) {
     Pad p;
     {
+        // SDL looks for new controllers on whichever thread reads them: on Windows that can take long
+        stall::Mark mark(stall::Kind::Pads, "reading the controllers");
         std::lock_guard lock(g_lock);
         UpdatePads();
         if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {

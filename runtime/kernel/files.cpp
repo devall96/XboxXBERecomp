@@ -8,6 +8,7 @@
 
 #include "app/app.h"
 #include "kernel/disc.h"
+#include "core/stall.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
 
@@ -500,6 +501,8 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     if (!f || (!f->fp && !f->entry)) return kInvalidHandle;
     if (write && f->entry) return kAccessDenied;
     ResetEvent(*f);
+    // only the disc's own files by name: a save's path can hold what the player typed
+    stall::Mark mark(stall::Kind::File, write ? "writing a file" : "reading a file", f->entry ? f->xbox.c_str() : "of the hard disk or game folder", len);
     std::lock_guard<std::mutex> lock(f->io);
     uint64_t pos = Offset(*f, off);
     if (f->fp) Seek(f->fp, pos);

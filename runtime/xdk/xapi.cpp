@@ -2,6 +2,7 @@
 #include <chrono>
 
 #include "core/input.h"
+#include "core/stall.h"
 #include "xdk/hle.h"
 #include "xdk/layout.h"
 
@@ -63,6 +64,7 @@ HLE_STDCALL(XInitDevices, 2) {
     if (!g_poller) {
         g_poller = true;
         std::thread([] {
+            stall::Name("controller ports");
             for (;;) {
                 std::this_thread::sleep_for(std::chrono::milliseconds(250));
                 UpdatePorts();

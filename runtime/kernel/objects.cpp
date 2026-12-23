@@ -3,6 +3,7 @@
 #include <map>
 #include <queue>
 
+#include "core/stall.h"
 #include "kernel/kernel.h"
 
 namespace kernel {
@@ -271,7 +272,11 @@ static uint32_t WaitFor(const std::vector<ObjectRef>& objs, bool wait_all, int64
 
 uint32_t Wait(const std::vector<ObjectRef>& objs, bool wait_all, int64_t timeout, bool alertable) {
     SuspendPoint();
-    uint32_t r = WaitFor(objs, wait_all, timeout, alertable);
+    uint32_t r;
+    {
+        stall::Mark mark(stall::Kind::Wait, timeout == INT64_MAX ? "in a console wait without a time limit" : "in a console wait");
+        r = WaitFor(objs, wait_all, timeout, alertable);
+    }
     SuspendPoint();
     return r;
 }
