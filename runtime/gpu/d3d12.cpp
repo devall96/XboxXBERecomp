@@ -34,6 +34,7 @@
 #include "app/app.h"
 #include "core/diag.h"
 #include "core/log.h"
+#include "core/stall.h"
 #include "gpu/backend.h"
 #include "gpu/ext.h"
 #include "gpu/hud_place.h"
@@ -1171,6 +1172,7 @@ void D3D12Backend::Flush() {
 }
 
 void D3D12Backend::WaitFence(uint64_t value) {
+    stall::Mark mark(stall::Kind::Gpu, "waiting for the GPU");
     fence_->SetEventOnCompletion(value, event_);
     WaitForSingleObject(event_, INFINITE);
 }
@@ -1968,6 +1970,7 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, ID3DBlob* vs,
     if (k.topo == uint32_t(Topology::Points)) ExpandPoints(d, k.sprite);
     ComPtr<ID3D12PipelineState> pso;
     g_perf.psos++;
+    stall::Mark mark(stall::Kind::Pipeline, "making a pipeline");
     if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) {
         LOGE("d3d12: pipeline creation failed");
     } else if (k.topo != uint32_t(Topology::Points)) {
@@ -3678,6 +3681,7 @@ void D3D12Backend::PresentSwap() {
         wait = !hz || interval <= 1000.0 / hz * kLate;
     }
     bool tear = !wait && mode != VSync::Fast && tearing_;
+    stall::Mark mark(stall::Kind::Gpu, "handing the frame to the screen");
     swap_->Present(wait ? 1 : 0, tear ? DXGI_PRESENT_ALLOW_TEARING : 0);
 }
 
