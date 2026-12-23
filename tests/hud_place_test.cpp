@@ -23,6 +23,10 @@ struct Screen {
     void Put(float lo, float hi, float top, float bottom, bool picture = true, bool depth = false, bool frame = true) {
         p.Choose({lo, hi, top, bottom, depth, picture, frame}, kW, kH, edge, sheets);
     }
+    // one see-through colour, no picture
+    void PutPlain(float lo, float hi, float top, float bottom) {
+        p.Choose({lo, hi, top, bottom, false, false, true, true}, kW, kH, edge, sheets);
+    }
     bool Still() const { return p.placed && p.side == 0 && p.vside == 0 && p.dx == 0 && p.dy == 0; }
 };
 
@@ -97,6 +101,69 @@ int main() {
         s.Put(border[0][0], border[0][1], border[0][2], border[0][3]);
         Check("with the page closed a piece in the border's place goes to its edge", s.p.side == -1);
     }
+    // the Instant Message page, in the order the game draws it; x from its capture, y read off its picture
+    auto message = [](Screen& s, bool sheet) {
+        if (sheet) s.PutPlain(0, 1, 0, 1);
+        s.Put(1930, 1983, 10, 20);                              // a glow in the world
+        s.Put(0.22f, 0.22f, 0.4f, 0.4f, false, true);           // an empty line, which writes depth
+        bool still = true;
+        auto also = [&] { still = still && s.Still(); };
+        s.PutPlain(0.2f, 0.8f, 0.35f, 0.55f), also();
+        s.Put(0.24f, 0.525156f, 0.37f, 0.52f), also();
+        s.PutPlain(0.2f, 0.8f, 0.56f, 0.84f), also();
+        s.PutPlain(0.2f, 0.8f, 0.84f, 0.94f), also();
+        s.Put(0.24707f, 0.75293f, 0.86f, 0.91f), also();        // Advance Text, Cancel
+        for (float y = 0.55f; y < 0.92f; y += 0.036f) s.Put(0.8f, 0.83125f, y, y + 0.036f), also();  // the scroll bar
+        s.Put(0.2f, 0.8f, 0.93f, 0.94f), also();
+        return still;
+    };
+    {
+        Screen s;
+        Check("without the sheet under it the message comes apart (the fault)", !message(s, false));
+    }
+    for (unsigned edge : {0u, 100u}) {
+        Screen s;
+        s.edge = edge;
+        bool whole = true;
+        for (int frame = 0; frame < 3; frame++) {
+            whole = whole && message(s, true);
+            s.p.EndFrame();
+        }
+        Check("a message over the game is in one piece", whole);
+        s.Put(0.05f, 0.2f, 0.05f, 0.1f);
+        Check("and the HUD is back at its edge after it", s.p.side == -1 && s.p.vside == -1);
+    }
+    {
+        // the red tint while a camera sees the player, and the HUD on it with its money box, as the game draws them;
+        // against the same HUD without it
+        const float hud[][4] = {{0.775f, 0.815f, 0.86f, 0.9f}, {0.42f, 0.92f, 0.04f, 0.13f}, {0.075f, 0.575f, 0.04f, 0.13f},
+                                {0.8f, 0.925f, 0.13f, 0.17f}, {0.139f, 0.439f, 0.08f, 0.1f}, {0.3f, 0.315f, 0.91f, 0.96f}};
+        Screen tint, calm;
+        bool same = true;
+        for (int frame = 0; frame < 3; frame++) {
+            tint.PutPlain(0, 1, 0, 1);
+            auto both = [&] {
+                same = same && tint.p.side == calm.p.side && tint.p.vside == calm.p.vside && tint.p.dx == calm.p.dx &&
+                       tint.p.dy == calm.p.dy;
+            };
+            for (Screen* s : {&tint, &calm}) s->Put(0.774f, 0.926f, 0.85f, 0.91f, false, true);  // a box's depth
+            both();
+            for (Screen* s : {&tint, &calm}) s->PutPlain(0.3f, 0.7f, 0.91f, 0.96f);  // the money box
+            both();
+            for (const auto& b : hud) {
+                for (Screen* s : {&tint, &calm}) s->Put(b[0], b[1], b[2], b[3]);
+                both();
+            }
+            tint.p.EndFrame();
+            calm.p.EndFrame();
+        }
+        Check("a red tint over the game moves nothing of the HUD", same);
+        tint.PutPlain(0, 1, 0, 1);
+        tint.Put(0.8f, 0.925f, 0.13f, 0.17f);
+        tint.PutPlain(0.2f, 0.8f, 0.4f, 0.6f);
+        tint.Put(0.05f, 0.2f, 0.05f, 0.1f);
+        Check("a wide panel later in the HUD is no message", tint.p.side == -1);
+    }
     auto hud_after = [](const char* what, auto draw, bool sheets = true) {
         Screen s;
         s.sheets = sheets;
@@ -105,6 +172,8 @@ int main() {
         Check(what, s.p.side == -1 && s.p.vside == -1);
     };
     hud_after("a fade (one plain colour) is no menu", [](Screen& s) { s.Put(0, 1, 0, 1, false); });
+    hud_after("nor is a see-through one", [](Screen& s) { s.PutPlain(0, 1, 0, 1); });
+    hud_after("a wide panel without the sheet is no message", [](Screen& s) { s.PutPlain(0.2f, 0.8f, 0.4f, 0.6f); });
     hud_after("a picture over the whole of another texture is no menu",
               [](Screen& s) { s.Put(0, 1, 0, 1, true, false, false); });
     hud_after("a sheet that writes depth is no menu", [](Screen& s) { s.Put(0, 1, 0, 1, true, true); });

@@ -17,6 +17,7 @@ public:
         bool writes_depth;
         bool picture;  // blended over the frame, with a texture of more than one texel
         bool frame = true;  // onto the frame itself, not a texture a later draw uses (a shadow, a blur)
+        bool plain = false;  // blended over the frame in one see-through colour, without a picture
     };
 
     bool placed = false;  // a piece of the screen; else its vertices are positions in the world and the like
@@ -37,6 +38,11 @@ public:
     // draws onto the frame itself can start a page. The
     // terminal's border around the page and the thin lines between its boxes come just before the sheet, after the HUD
     // and the plain sheet that darkens the game: those pieces are known by last frame's.
+    //
+    // A message over the game (Whiplash's Instant Message) has no such picture: it darkens the game with the plain
+    // sheet and lays a plain see-through panel on it, wider than any box of the HUD, before anything else that is
+    // blended. That panel starts a page too. The plain sheet alone does not: the red tint while a security camera sees
+    // the player is one, with the HUD on top.
     void Choose(const Draw& d, float w, float h, unsigned hud_edge, bool menu_sheets) {
         placed = false;
         side = 0;
@@ -46,7 +52,8 @@ public:
         if (lo > hi) return;
         // 2D programs take 0..1 across the screen (Whiplash: x * c95.z), pretransformed vertices pixels
         constexpr float kUnitSlack = 0.05f;
-        if (lo >= -kUnitSlack && hi <= 1 + kUnitSlack) {
+        bool unit = lo >= -kUnitSlack && hi <= 1 + kUnitSlack;
+        if (unit) {
             lo *= w;
             hi *= w;
             top *= h;
@@ -64,6 +71,7 @@ public:
                     border_.swap(before_);
                 }
                 before_.clear();
+                darkened_ = d.plain;
             }
             return;
         }
@@ -71,6 +79,17 @@ public:
         if (lo < -kEdge || hi > w + kEdge) return;
         placed = true;
         if (menu_) return;
+        // a carrier is HUD sized: at most 55% of the width (a health box is half) and a quarter of the height (a screen
+        // frame's side line is not)
+        constexpr float kMaxCarrier = 0.55f, kMaxCarrierH = 0.25f;
+        // the first blended 2D piece on the plain sheet: a message's panel, or the HUD (its money box is plain as well)
+        if (darkened_ && unit && d.frame && !d.writes_depth && (d.plain || d.picture)) {
+            darkened_ = false;
+            if (d.plain && hi - lo > w * kMaxCarrier) {
+                menu_ = true;
+                return;
+            }
+        }
         if (menu_sheets && d.frame) {
             if (before_.size() == kMaxBorder) before_.erase(before_.begin());
             before_.push_back({lo, hi, top, bottom});
@@ -126,9 +145,6 @@ public:
             }
         }
         constexpr size_t kMaxPieces = 256;
-        // a carrier is HUD sized: at most 55% of the width (a health box is half) and a quarter of the height (a screen
-        // frame's side line is not)
-        constexpr float kMaxCarrier = 0.55f, kMaxCarrierH = 0.25f;
         float hh = std::fabs(bottom - top);
         if ((side == 0 && vside == 0) || d.writes_depth || hi - lo > w * kMaxCarrier || hh > h * kMaxCarrierH)
             return;
@@ -160,6 +176,7 @@ public:
         border_.clear();
         before_.clear();
         menu_ = false;
+        darkened_ = false;
     }
 
 private:
@@ -178,6 +195,7 @@ private:
     std::vector<Piece> pieces_;  // this frame's pieces placed against an edge
     std::vector<Piece> last_;    // last frame's
     bool menu_ = false;          // a menu page is being drawn
+    bool darkened_ = false;      // the plain sheet is down and nothing blended is on it yet
     std::vector<Box> before_;       // the pieces since the last draw over the whole screen
     std::vector<Box> border_;       // those before this frame's menu sheet
     std::vector<Box> last_border_;  // last frame's
