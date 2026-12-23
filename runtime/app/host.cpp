@@ -6,9 +6,11 @@
 #include <utility>
 #include <vector>
 #include <cwctype>
+#include <fstream>
 #include <thread>
 
 #include "app/app.h"
+#include "app/old_saves.h"
 #include "core/platform.h"
 
 #ifndef _WIN32
@@ -16,6 +18,11 @@
 #endif
 
 namespace app {
+
+#ifdef __linux__
+// the launcher's data folder when DataDir() leaves it for saves beside the program, else empty
+static std::filesystem::path g_unused_launcher_dir;
+#endif
 
 std::filesystem::path DataDir() {
     static const std::filesystem::path dir = [] {
@@ -57,13 +64,16 @@ std::filesystem::path DataDir() {
 #else
 #ifdef __linux__
         // RecompLauncher's data folder for the game ({install}/recompdata), over a portable.txt: an unpacked AppImage's
-        // folder is replaced on every update.
+        // files are replaced on every update. Not while the player's saves are still beside the program (old_saves.h).
         std::wstring launcher = platform::Env(L"RECOMPLAUNCHER_DATA");
         if (!launcher.empty()) {
             std::filesystem::path p(launcher);
             std::error_code ec;
             std::filesystem::create_directories(p, ec);
-            if (p.is_absolute() && std::filesystem::is_directory(p, ec)) return p;
+            if (p.is_absolute() && std::filesystem::is_directory(p, ec)) {
+                if (!KeepOldSaves(ExeDir(), p)) return p;
+                g_unused_launcher_dir = p;
+            }
         }
 #endif
         // a portable.txt beside the program, or beside the AppImage, keeps everything in that folder
@@ -91,6 +101,34 @@ std::filesystem::path DataDir() {
 #endif
     }();
     return dir;
+}
+
+void TellOldSaves(bool dialog) {
+#ifdef __linux__
+    const std::filesystem::path used = DataDir(), launcher = g_unused_launcher_dir;
+    if (launcher.empty()) return;
+    // the program's folder can't be written: the data is where it is without the launcher (as 0.1.2 to 0.1.4 had it)
+    const bool elsewhere = used != ExeDir();
+    const bool both = HasSaves(launcher, used);
+    LOGR("saves: %s has saves that were never completely copied to RecompLauncher's data folder %s; in use: %s%s",
+         ExeDir().string().c_str(), launcher.string().c_str(), used.string().c_str(),
+         both ? "; there are saves in the launcher's folder too" : "");
+    // once: said again only if the note is gone
+    const std::filesystem::path told = launcher / ".old-saves-told";
+    std::error_code ec;
+    if (!dialog || std::filesystem::exists(told, ec)) return;
+    std::wstring text = L"There are saves in the game's older folder:\n" + ExeDir().wstring() +
+                        L"\n\nThey were never completely copied to RecompLauncher's data folder. ";
+    text += elsewhere ? L"That folder can't be written, so the game does not use them. It uses:\n" + used.wstring()
+                      : std::wstring(L"The game goes on using them where they are.");
+    text += L"\n\nNothing was moved or changed.";
+    if (both) text += L"\n\nThere are other saves in " + launcher.wstring() + L". Those are not used.";
+    text += L"\n\nBefore you uninstall the game in RecompLauncher, copy the older folder's \"hdd\" somewhere safe.";
+    platform::Message(kGame.short_title, text, false);
+    std::ofstream(told) << "The player was told that the saves beside the program are still in use.\n";
+#else
+    (void)dialog;
+#endif
 }
 
 #ifdef __APPLE__

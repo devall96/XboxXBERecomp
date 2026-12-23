@@ -263,6 +263,8 @@ int main(int argc, char** argv) {
     if (app::kGame.init) app::kGame.init();
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
     else app::LogSystem();
+    // no dialog in the launcher's setup step or an unattended test
+    if (!relaunched) app::TellOldSaves(!platform::HasArg(L"--prepare") && !std::getenv("XBE_AUTOSTART"));
 
     if (app::kGame.launcher && !relaunched && !app::kGame.launcher()) return 0;
 
