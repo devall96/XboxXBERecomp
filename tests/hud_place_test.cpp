@@ -164,6 +164,25 @@ int main() {
         tint.Put(0.05f, 0.2f, 0.05f, 0.1f);
         Check("a wide panel later in the HUD is no message", tint.p.side == -1);
     }
+    {
+        // a message while a camera sees the player: the tint and its REC first, then the message's own sheet
+        Screen s;
+        bool whole = true, rec = true;
+        for (int frame = 0; frame < 3; frame++) {
+            s.PutPlain(0, 1, 0, 1);
+            s.Put(0.8f, 0.925f, 0.13f, 0.17f);
+            rec = rec && s.p.side == 1;
+            whole = whole && message(s, true);
+            s.p.EndFrame();
+        }
+        Check("a message under a red tint is in one piece", whole);
+        Check("and the camera's REC before it keeps its edge", rec);
+    }
+    {
+        Screen s;
+        s.PutPlain(0, 1, 0, 1);
+        Check("two plain sheets in a row, then the message: in one piece", message(s, true));
+    }
     auto hud_after = [](const char* what, auto draw, bool sheets = true) {
         Screen s;
         s.sheets = sheets;
