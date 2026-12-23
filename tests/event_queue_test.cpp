@@ -13,12 +13,17 @@
 #include "app/app.h"
 #include "core/input.h"
 #include "core/log.h"
+#include "core/stall.h"
 
 namespace app {
 const GameInfo kGame = {};
 }
 namespace logx {
 void Write(Level, const char*, ...) {}
+}
+namespace stall {
+Mark::Mark(Kind, const char*, const char*, uint64_t) {}
+Mark::~Mark() {}
 }
 
 int main() {

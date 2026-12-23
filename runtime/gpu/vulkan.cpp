@@ -61,6 +61,7 @@
 #include "core/diag.h"
 #include "core/log.h"
 #include "core/platform.h"
+#include "core/stall.h"
 #include "gpu/backend.h"
 #include "gpu/dxgi_format.h"
 #include "gpu/shaders.h"
@@ -1527,6 +1528,7 @@ void VulkanBackend::WaitTimeline(uint64_t value) {
     wi.semaphoreCount = 1;
     wi.pSemaphores = &timeline_;
     wi.pValues = &value;
+    stall::Mark mark(stall::Kind::Gpu, "waiting for the GPU");
     vkWaitSemaphores(dev_, &wi, UINT64_MAX);
 }
 
@@ -1852,6 +1854,7 @@ VkPipeline VulkanBackend::FullScreenPipeline(VkShaderModule vs, VkShaderModule p
     pi.pDynamicState = &dy;
     pi.layout = layout_;
     VkPipeline p = VK_NULL_HANDLE;
+    stall::Mark mark(stall::Kind::Pipeline, "making a pipeline");
     if (vkCreateGraphicsPipelines(dev_, pcache_, 1, &pi, nullptr, &p) != VK_SUCCESS) {
         LOGE("vulkan: full screen pipeline failed");
         return VK_NULL_HANDLE;
@@ -2349,6 +2352,7 @@ VkPipeline VulkanBackend::MakePipeline(const PsoKey& k, VkShaderModule vs, VkSha
     pi.pDynamicState = &dy;
     pi.layout = layout_;
     VkPipeline p = VK_NULL_HANDLE;
+    stall::Mark mark(stall::Kind::Pipeline, "making a pipeline");
     if (vkCreateGraphicsPipelines(dev_, pcache_, 1, &pi, nullptr, &p) != VK_SUCCESS) return VK_NULL_HANDLE;
     return p;
 }
@@ -3929,6 +3933,7 @@ void VulkanBackend::PresentSwap(uint32_t bi) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &swap_;
     pi.pImageIndices = &bi;
+    stall::Mark mark(stall::Kind::Gpu, "handing the frame to the screen");
     VkResult r = vkQueuePresentKHR(queue_, &pi);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swap_lost_ = true;
 }
@@ -4296,6 +4301,7 @@ void VulkanBackend::Present(const Surface& front) {
     bool acquired = false;
     if (swap_ && !swap_lost_) {
         Frame& f = CurrentFrame();
+        stall::Mark mark(stall::Kind::Gpu, "waiting for a screen image");
         VkResult r = vkAcquireNextImageKHR(dev_, swap_, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &bi);
         acquired = r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR;
         if (r == VK_SUBOPTIMAL_KHR || r == VK_ERROR_OUT_OF_DATE_KHR) swap_lost_ = true;

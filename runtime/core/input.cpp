@@ -12,6 +12,7 @@
 
 #include "app/app.h"
 #include "core/log.h"
+#include "core/stall.h"
 
 namespace input {
 
@@ -162,6 +163,8 @@ void Init() {
 Pad Poll(int port) {
     Pad p;
     {
+        // SDL looks for new controllers on whichever thread reads them: on Windows that can take long
+        stall::Mark mark(stall::Kind::Pads, "reading the controllers");
         std::lock_guard lock(g_lock);
         UpdatePads();
         if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {

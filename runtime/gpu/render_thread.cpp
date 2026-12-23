@@ -33,6 +33,7 @@
 
 #include "core/diag.h"
 #include "core/log.h"
+#include "core/stall.h"
 #include "gpu/backend.h"
 #include "gpu/simple_dirty.h"
 #include "kernel/kernel.h"
@@ -205,9 +206,13 @@ public:
         // the title records one frame while the one before it draws, on the GPU too: a GPU bound frame rate then paces
         // the game like a frame rate cap, and the frame times the game measures match the frames shown
         Wait(last_present_, WaitFor::Frame, nullptr);
-        if (presents_) inner_->WaitGpuFrame(presents_ - 1);
+        if (presents_) {
+            stall::Mark mark(stall::Kind::Gpu, "waiting for the GPU to finish the last frame");
+            inner_->WaitGpuFrame(presents_ - 1);
+        }
         presents_++;
         last_present_ = id;
+        stall::Frame();
     }
 
     void Sync(uint32_t data, uint32_t) override { ReadBack(data, false); }
@@ -413,6 +418,11 @@ private:
         if (id >= cur_->id) id = Submit();
         auto t = Clock::now();
         {
+            constexpr const char* kFor[] = {"waiting for the renderer: read-back", "waiting for the renderer: resource",
+                                            "waiting for the renderer: fence",     "waiting for the renderer: flush",
+                                            "waiting for the renderer: copy",      "waiting for the renderer: last frame"};
+            static_assert(std::size(kFor) == size_t(WaitFor::Count));
+            stall::Mark mark(stall::Kind::Renderer, kFor[size_t(kind)]);
             std::unique_lock lock(m_);
             done_cv_.wait(lock, [&] { return done_.load() >= id; });
         }
@@ -427,6 +437,7 @@ private:
 
     void Run() {
         platform::NameThread("render");
+        stall::Name("renderer");
         for (;;) {
             Batch* b;
             {
@@ -436,7 +447,10 @@ private:
                 b = queue_.front();
                 queue_.pop_front();
             }
-            for (const Cmd& c : b->cmds) Execute(*b, c);
+            {
+                stall::Mark mark(stall::Kind::Renderer, "drawing");
+                for (const Cmd& c : b->cmds) Execute(*b, c);
+            }
             uint64_t id = b->id;
             b->cmds.clear();
             b->bytes.clear();
@@ -472,7 +486,11 @@ private:
             case Op::Draw: inner_->Draw(state_, c.a, c.b, c.c, c.d ? data : nullptr); break;
             case Op::Clear: inner_->Clear(state_, c.a, c.size ? data : nullptr, c.b, c.c, c.f, c.d); break;
             case Op::Copy: inner_->Copy(c.s1, c.s2, c.a, c.b, c.c, c.f, c.g); break;
-            case Op::Present: inner_->Present(c.s1); break;
+            case Op::Present: {
+                stall::Mark mark(stall::Kind::Renderer, "showing the frame");
+                inner_->Present(c.s1);
+                break;
+            }
             case Op::Sync: inner_->Sync(c.a, 0); break;
             case Op::RecordLate: inner_->RecordLate(c.a); break;
             case Op::Flush: inner_->Flush(); break;

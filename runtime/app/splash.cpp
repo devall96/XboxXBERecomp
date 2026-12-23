@@ -6,6 +6,7 @@
 #include <string>
 
 #include "app/app.h"
+#include "core/stall.h"
 
 namespace app {
 namespace {
@@ -134,6 +135,7 @@ bool OpenSplash() {
 void SplashFirstFrame() {
     if (!g_waiting.exchange(false)) return;
     std::this_thread::sleep_until(g_until);
+    stall::Mark mark(stall::Kind::Window, "opening the game window");
     OpenGameWindow();
 }
 
@@ -204,6 +206,7 @@ bool OpenSplash() {
 void SplashFirstFrame() {
     if (!g_waiting.exchange(false)) return;
     std::this_thread::sleep_until(g_until);
+    stall::Mark mark(stall::Kind::Window, "opening the game window");
     OpenGameWindow();
 }
 
