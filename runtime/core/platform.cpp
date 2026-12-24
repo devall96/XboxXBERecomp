@@ -83,8 +83,8 @@ void RealtimeThread(uint32_t) {}  // (Windows keeps its timers for background pr
 void SleepMs(uint32_t ms) { ::Sleep(ms); }
 uint32_t ProcessId() { return GetCurrentProcessId(); }
 
-void Message(const wchar_t* title, const std::wstring& text, bool error) {
-    MessageBoxW(nullptr, text.c_str(), title, error ? MB_ICONERROR : MB_ICONINFORMATION);
+bool Message(const wchar_t* title, const std::wstring& text, bool error) {
+    return MessageBoxW(nullptr, text.c_str(), title, error ? MB_ICONERROR : MB_ICONINFORMATION) != 0;
 }
 
 bool AskYesNo(const wchar_t* title, const std::wstring& text) {
@@ -232,16 +232,18 @@ void OnMainThread(F& f) {
 
 // the text goes to the log and stderr first: SDL shows its boxes through zenity or kdialog, and a desktop without
 // either shows nothing
-void Message(const wchar_t* title, const std::wstring& text, bool error) {
+bool Message(const wchar_t* title, const std::wstring& text, bool error) {
     std::string t = Utf8(text);
     if (error) LOGE("message: %s", t.c_str());
     else LOGR("message: %s", t.c_str());
     std::fprintf(stderr, "%s: %s\n", Utf8(title).c_str(), t.c_str());
+    bool shown = false;
     auto show = [&] {
-        SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, Utf8(title).c_str(),
-                                 t.c_str(), nullptr);
+        shown = SDL_ShowSimpleMessageBox(error ? SDL_MESSAGEBOX_ERROR : SDL_MESSAGEBOX_INFORMATION, Utf8(title).c_str(),
+                                         t.c_str(), nullptr);
     };
     OnMainThread(show);
+    return shown;
 }
 
 #ifdef __APPLE__

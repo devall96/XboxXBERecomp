@@ -111,8 +111,8 @@ std::filesystem::path ExeDir();
 // (the exe, the compiler and, unless RECOMPLAUNCHER_DATA or a folder the exe cannot write moves it, the built game code)
 // stays beside the exe.
 std::filesystem::path DataDir();
-// Linux: DataDir() left RecompLauncher's folder unused because the player's saves are still beside the program: in the log
-// at every start, and once in a dialog
+// Linux, RecompLauncher: saves in a second folder, or its data folder can't be used: in the log at every start, and once
+// in a dialog
 void TellOldSaves(bool dialog);
 // shader and pipeline caches: DataDir()/cache, or (macOS, data in Application Support) ~/Library/Caches/<name>
 std::filesystem::path CacheDir();

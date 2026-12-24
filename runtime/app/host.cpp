@@ -20,8 +20,19 @@
 namespace app {
 
 #ifdef __linux__
-// the launcher's data folder when DataDir() leaves it for saves beside the program, else empty
-static std::filesystem::path g_unused_launcher_dir;
+// what DataDir() decided about RecompLauncher's folder (old_saves.h), for TellOldSaves; empty without the launcher
+static std::filesystem::path g_launcher_dir;
+static DataChoice::Tell g_tell = DataChoice::Nothing;
+#endif
+
+#ifndef _WIN32
+// $XDG_DATA_HOME/<name> (~/.local/share/<name>)
+[[maybe_unused]] static std::filesystem::path HomeData() {
+    std::wstring xdg = platform::Env(L"XDG_DATA_HOME");
+    std::filesystem::path base = xdg.empty() ? std::filesystem::path(platform::Env(L"HOME")) / ".local" / "share"
+                                             : std::filesystem::path(xdg);
+    return base / kGame.name;
+}
 #endif
 
 std::filesystem::path DataDir() {
@@ -64,16 +75,15 @@ std::filesystem::path DataDir() {
 #else
 #ifdef __linux__
         // RecompLauncher's data folder for the game ({install}/recompdata), over a portable.txt: an unpacked AppImage's
-        // files are replaced on every update. Not while the player's saves are still beside the program (old_saves.h).
+        // files are replaced on every update. Not while it is empty and the saves are beside the program (old_saves.h).
         std::wstring launcher = platform::Env(L"RECOMPLAUNCHER_DATA");
-        if (!launcher.empty()) {
-            std::filesystem::path p(launcher);
+        if (!launcher.empty() && std::filesystem::path(launcher).is_absolute()) {
+            g_launcher_dir = launcher;
             std::error_code ec;
-            std::filesystem::create_directories(p, ec);
-            if (p.is_absolute() && std::filesystem::is_directory(p, ec)) {
-                if (!KeepOldSaves(ExeDir(), p)) return p;
-                g_unused_launcher_dir = p;
-            }
+            std::filesystem::create_directories(g_launcher_dir, ec);
+            DataChoice choice = ChooseData(ExeDir(), g_launcher_dir);
+            g_tell = choice.tell;
+            if (choice.launcher) return g_launcher_dir;
         }
 #endif
         // a portable.txt beside the program, or beside the AppImage, keeps everything in that folder
@@ -88,10 +98,7 @@ std::filesystem::path DataDir() {
         // an AppImage, or an installed copy, runs from a folder it cannot write: the player's data goes to
         // $XDG_DATA_HOME/<name> (~/.local/share/<name>)
         if (!platform::Env(L"APPIMAGE").empty() || access(ExeDir().c_str(), W_OK) != 0) {
-            std::wstring xdg = platform::Env(L"XDG_DATA_HOME");
-            std::filesystem::path base = xdg.empty() ? std::filesystem::path(platform::Env(L"HOME")) / ".local" / "share"
-                                                     : std::filesystem::path(xdg);
-            std::filesystem::path p = base / kGame.name;
+            std::filesystem::path p = HomeData();
             std::error_code ec;
             std::filesystem::create_directories(p, ec);
             if (!ec) return p;
@@ -105,27 +112,55 @@ std::filesystem::path DataDir() {
 
 void TellOldSaves(bool dialog) {
 #ifdef __linux__
-    const std::filesystem::path used = DataDir(), launcher = g_unused_launcher_dir;
-    if (launcher.empty()) return;
-    // the program's folder can't be written: the data is where it is without the launcher (as 0.1.2 to 0.1.4 had it)
-    const bool elsewhere = used != ExeDir();
-    const bool both = HasSaves(launcher, used);
-    LOGR("saves: %s has saves that were never completely copied to RecompLauncher's data folder %s; in use: %s%s",
-         ExeDir().string().c_str(), launcher.string().c_str(), used.string().c_str(),
-         both ? "; there are saves in the launcher's folder too" : "");
-    // once: said again only if the note is gone
-    const std::filesystem::path told = launcher / ".old-saves-told";
-    std::error_code ec;
-    if (!dialog || std::filesystem::exists(told, ec)) return;
-    std::wstring text = L"There are saves in the game's older folder:\n" + ExeDir().wstring() +
-                        L"\n\nThey were never completely copied to RecompLauncher's data folder. ";
-    text += elsewhere ? L"That folder can't be written, so the game does not use them. It uses:\n" + used.wstring()
-                      : std::wstring(L"The game goes on using them where they are.");
-    text += L"\n\nNothing was moved or changed.";
-    if (both) text += L"\n\nThere are other saves in " + launcher.wstring() + L". Those are not used.";
-    text += L"\n\nBefore you uninstall the game in RecompLauncher, copy the older folder's \"hdd\" somewhere safe.";
-    platform::Message(kGame.short_title, text, false);
-    std::ofstream(told) << "The player was told that the saves beside the program are still in use.\n";
+    const std::filesystem::path used = DataDir();
+    if (g_launcher_dir.empty()) return;
+    auto wide = [](const std::filesystem::path& p) { return platform::Wide(p.string()); };
+    const std::wstring old = wide(ExeDir()), launcher = wide(g_launcher_dir);
+    const std::wstring untouched = L"\n\nNothing was moved or changed.";
+    const std::wstring swap = L" If your progress is missing, close the game, keep a copy of both folders, then replace the "
+                              L"folder \"hdd\" in the first one with the \"hdd\" from the second.";
+    std::wstring text;
+    std::string kind;
+    switch (g_tell) {
+        case DataChoice::OldInUse:
+            kind = "old in use";
+            text = L"Your saves are still in the game's older folder. The game goes on using them there:\n" + old + untouched +
+                   L"\n\nBefore you uninstall the game in RecompLauncher, copy that folder's \"hdd\" somewhere safe.";
+            break;
+        case DataChoice::Both:
+            kind = "both";
+            text = L"There are saves in two folders. The game uses the ones in:\n" + launcher + L"\n\nThe others are in:\n" +
+                   old + untouched + swap;
+            break;
+        case DataChoice::OnlyOld:
+            kind = "only old";
+            text = L"The game keeps its saves in this folder, which has none yet:\n" + launcher +
+                   L"\n\nThere are saves it does not use in:\n" + old + untouched + swap;
+            break;
+        case DataChoice::LauncherOut:
+            kind = "launcher out";
+            text = L"RecompLauncher's data folder for the game can't be used:\n" + launcher +
+                   L"\n\nCheck that its drive is connected and that you may write there. Until then the game keeps its "
+                   L"saves in:\n" + wide(used);
+            break;
+        case DataChoice::Nothing: {
+            // the AppImage started by itself keeps its data in the player's home folder
+            const std::filesystem::path home = HomeData();
+            if (used != g_launcher_dir || HasSaves(used) || !HasSaves(home, &used)) return;
+            kind = "home";
+            text = L"There are saves from Unchained started without RecompLauncher in:\n" + wide(home) +
+                   L"\n\nThe game does not use them here. It keeps its saves in:\n" + launcher + untouched;
+            break;
+        }
+    }
+    LOGR("saves: %s; in use: %s, launcher's: %s, beside the program: %s", kind.c_str(), used.string().c_str(),
+         g_launcher_dir.string().c_str(), ExeDir().string().c_str());
+    // once for each kind, and only when it was really shown
+    const std::filesystem::path note = used / ".old-saves-told";
+    std::string told;
+    std::getline(std::ifstream(note), told);
+    if (!dialog || told == kind) return;
+    if (platform::Message(kGame.short_title, text, false)) std::ofstream(note) << kind << '\n';
 #else
     (void)dialog;
 #endif
