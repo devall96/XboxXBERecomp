@@ -11,6 +11,7 @@
 
 #include "app/app.h"
 #include "app/old_saves.h"
+#include "core/log.h"
 #include "core/platform.h"
 
 #ifndef _WIN32
