@@ -524,7 +524,7 @@ bool Translate(std::vector<Target>& targets, Processes& run) {
     if (!run.WaitAll(processes)) return false;
     bool ok = true;
     constexpr DWORD kDllNotFound = 0xC0000135;  // STATUS_DLL_NOT_FOUND, the process never started
-    const wchar_t* missing_runtime = L"xbe_recomp.exe needs msvcp140.dll and vcruntime140.dll beside it in the compiler folder. Extract the whole release again, then start the game.";
+    const wchar_t* missing_runtime = L"xbe_recomp.exe needs msvcp140.dll, vcruntime140.dll and vcruntime140_1.dll beside it in the compiler folder. Extract the whole release again, then start the game.";
     for (size_t i = 0; i < processes.size(); i++) {
         DWORD code = Processes::ExitCode(processes[i]);
         const std::string& xbe = targets[i].image->xbe;
