@@ -4,8 +4,7 @@
 //
 // The rule: the launcher's folder, unless it has no saves and the older one does. 0.1.4 gave a copied disk its name only
 // when every copy was complete, so a disk in the launcher's folder is never a half one: a whole copy, or played since.
-// Only a start stopped between two renames leaves part of a set there, with the rest still named *.copying. With saves in
-// both, the marker only says whether the player needs to be told, so losing it hides no saves.
+// With saves in both, the marker only says whether the player needs to be told, so losing it hides no saves.
 //
 // Only looks, never writes.
 #pragma once
@@ -88,20 +87,12 @@ inline bool HasSaves(const std::filesystem::path& dir, const std::filesystem::pa
     return NamesSaveFolder(dir / "settings.toml") && !same("settings.toml");
 }
 
-// 0.1.4's copy was stopped before every part had its name
-inline bool CopyCutOff(const std::filesystem::path& launcher) {
-    std::error_code ec;
-    for (std::filesystem::directory_iterator it(launcher, ec), end; !ec && it != end; it.increment(ec))
-        if (it->path().extension() == ".copying") return true;
-    return false;
-}
-
 struct DataChoice {
     bool launcher;  // else the folder the game uses without a launcher
     enum Tell {
         Nothing,
         OldInUse,     // the saves are in the older folder only, and it stays in use
-        Both,         // saves in both, and nothing says that the other ones were copied
+        Both,         // saves in both, and nothing says that the older ones were copied: the launcher's are used
         OnlyOld,      // saves in the older folder only, but the launcher's is used: the marker, or no writing there
         LauncherOut,  // the launcher's folder can't be used
         ReadOnly,     // it has the saves, but can't be written: nothing played is saved
@@ -123,7 +114,6 @@ inline DataChoice ChooseData(const std::filesystem::path& program, const std::fi
     const bool marker = !ec && size > 0 && !fs::exists(program / kPlayedBeside, ec);
     const bool old = HasSaves(program, &launcher);
     if (HasSaves(launcher)) {
-        if (old && !marker && CopyCutOff(launcher) && writable(program)) return {false, DataChoice::Both};
         if (!writable(launcher) || (fs::exists(launcher / "hdd", ec) && !writable(launcher / "hdd")))
             return {true, DataChoice::ReadOnly};
         return {true, old && !marker ? DataChoice::Both : DataChoice::Nothing};

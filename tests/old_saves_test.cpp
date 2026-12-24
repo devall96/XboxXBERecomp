@@ -312,14 +312,12 @@ int main() {
         i.Is("the marker is empty (no room for it): 0.1.4 played on in the older folder", L, DataChoice::Both);
     }
     {
-        // stopped between two renames: hdd has its name, the profiles do not
+        // leftovers of a copy that was cut off decide nothing
         Install i;
         Put(i.program / "profiles/Kim/E/UDATA/45530011/42A1/game00.dat", "k");
         fs::copy(i.program / "hdd", i.launcher / "hdd", fs::copy_options::recursive);
         fs::copy(i.program / "profiles", i.launcher / "profiles.copying", fs::copy_options::recursive);
-        i.Is("a set renamed only in part: the older, whole one", P, DataChoice::Both);
-        i.Marker();
-        i.Is("  with the marker: the launcher's", L, DataChoice::Nothing);
+        i.Is("saves in both, *.copying left over, no marker", L, DataChoice::Both);
     }
     {
         Install i;

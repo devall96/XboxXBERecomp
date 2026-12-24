@@ -128,8 +128,8 @@ void TellOldSaves(bool dialog) {
             break;
         case DataChoice::Both:
             kind = "both";
-            text = L"There are saves in two folders. The game uses the ones in:\n" + wide(used) + L"\n\nThe others are in:\n" +
-                   (used == g_launcher_dir ? old : launcher) + untouched + keep;
+            text = L"There are saves in two folders. The game uses the ones in:\n" + launcher + L"\n\nThe others are in:\n" +
+                   old + untouched + keep;
             break;
         case DataChoice::OnlyOld:
             kind = "only old";
