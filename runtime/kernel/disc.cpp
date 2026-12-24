@@ -120,13 +120,26 @@ static bool AtEnd(int error) {
 // A title told that a read failed takes its disc for damaged, and many then stop for good. So a failed read is tried
 // again on the file opened anew: a drive that was away for a moment is back under a new handle, the old one stays dead.
 // The game's own reads (wait) go on trying for patience_ms, for an image another program has locked or a drive that
-// wakes up: to the game that is a slow disc. One that stays away costs that time once, until a read works again.
+// wakes up: to the game that is a slow disc. One that stays away costs that time once, until a read works again;
+// a spot that can't be read while the rest can (a bad sector) costs it once, until that spot reads again.
 uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len, bool wait) const {
     using Clock = std::chrono::steady_clock;
+    auto works = [&] {
+        if (gave_up_.load(std::memory_order_relaxed)) gave_up_ = false;
+        if (!any_bad_.load(std::memory_order_relaxed)) return;
+        std::lock_guard lock(bad_lock_);
+        std::erase_if(bad_, [&](uint64_t b) { return at <= b && b < at + len; });
+        any_bad_ = !bad_.empty();
+    };
+    auto near_bad = [&] {
+        constexpr uint64_t kNear = 1 << 20;
+        std::lock_guard lock(bad_lock_);
+        return std::any_of(bad_.begin(), bad_.end(), [&](uint64_t b) { return (at > b ? at - b : b - at) < kNear; });
+    };
     int error = 0;
     uint32_t got = ReadOnce(file_, at, out, len, error);
     if (got == len) {
-        if (gave_up_.load(std::memory_order_relaxed)) gave_up_ = false;
+        works();
         return got;
     }
     static std::atomic<int> lines{0};
@@ -134,7 +147,7 @@ uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len, bool wait) const {
     const int first = error;
     const auto start = Clock::now();
     auto waited = [&] { return int(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count()); };
-    wait = wait && !gave_up_;
+    wait = wait && !gave_up_ && !near_bad();
     bool opened = false, told = false;
     uint32_t again = 0;
     for (;;) {
@@ -148,6 +161,9 @@ uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len, bool wait) const {
         if (again == len || (opened && AtEnd(error)) || !wait) break;
         if (waited() >= patience_ms) {
             gave_up_ = true;
+            std::lock_guard lock(bad_lock_);
+            bad_.push_back(at + again);  // the bytes before it were read
+            any_bad_ = true;
             break;
         }
         if (!told && lines++ < 20) {
@@ -158,7 +174,7 @@ uint32_t Disc::ReadAt(uint64_t at, void* out, uint32_t len, bool wait) const {
         told = true;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (again == len) gave_up_ = false;
+    if (again == len) works();
     if (lines++ < 20) {
         if (again == len)
             LOGR("disc image: reading %u bytes at %llu failed (system error %d), another try worked after %d ms", len, pos,

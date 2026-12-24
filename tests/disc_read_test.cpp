@@ -19,6 +19,7 @@
 using Clock = std::chrono::steady_clock;
 static int g_fail = 0;  // reads to fail
 static Clock::time_point g_away;  // and all until then
+static off_t g_bad = -1;          // and any that covers this place
 static int g_errors = 0, g_reports = 0;
 
 extern "C" ssize_t pread(int fd, void* out, size_t n, off_t at) {
@@ -27,7 +28,7 @@ extern "C" ssize_t pread(int fd, void* out, size_t n, off_t at) {
         errno = EIO;
         return -1;
     }
-    if (Clock::now() < g_away) {
+    if (Clock::now() < g_away || (g_bad >= at && g_bad < at + off_t(n))) {
         errno = EIO;
         return -1;
     }
@@ -113,6 +114,19 @@ int main() {
             check(disc.Read(*e, 0, got.data(), kSize) == kSize && whole(), "back again it reads at once");
             away(200);
             check(disc.Read(*e, 0, got.data(), kSize) == kSize && whole(), "and a later outage is waited for as before");
+            // one bad sector: the reads before and after it work, and switch no new wait on
+            g_bad = off_t(kFile * kSector) + 3000;
+            t = Clock::now();
+            check(disc.Read(*e, 2048, got.data(), 2048) == 0 && ms(t) >= 500, "a bad spot is waited for once");
+            t = Clock::now();
+            bool rest = true;
+            for (int i = 0; i < 5; i++)
+                rest = rest && disc.Read(*e, 0, got.data(), 2048) == 2048 && disc.Read(*e, 2048, got.data(), 2048) == 0;
+            check(rest && ms(t) < 400, "  and not again, though the rest of the image reads");
+            g_bad = -1;
+            check(disc.Read(*e, 2048, got.data(), 2048) == 2048, "  it reads again");
+            away(200);
+            check(disc.Read(*e, 2048, got.data(), 2048) == 2048, "  and is then waited for as any other place");
             disc.patience_ms = 3000;
             std::filesystem::resize_file(path, uint64_t(kFile) * kSector + 100);
             t = Clock::now();

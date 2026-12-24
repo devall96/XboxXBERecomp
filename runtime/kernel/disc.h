@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,6 +44,10 @@ private:
 
     intptr_t file_ = -1;  // HANDLE or fd
     mutable std::atomic<bool> gave_up_{false};  // the last wait was for nothing: no further ones until a read works
+    // where waits were for nothing: none near those places until they read again
+    mutable std::mutex bad_lock_;
+    mutable std::vector<uint64_t> bad_;
+    mutable std::atomic<bool> any_bad_{false};
     std::filesystem::path path_;
     uint64_t base_ = 0;  // the game partition
     uint64_t time_ = 0;
