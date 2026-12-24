@@ -96,7 +96,7 @@ std::map<std::string, std::string> Picture(const fs::path& dir) {
 }
 
 const char* Name(DataChoice c) {
-    static const char* const tell[] = {"nothing to tell", "old in use", "both", "only old", "launcher out"};
+    static const char* const tell[] = {"nothing to tell", "old in use", "both", "only old", "launcher out", "read only"};
     static std::string s;
     s = std::string(c.launcher ? "launcher's folder, " : "program's folder, ") + tell[c.tell];
     return s.c_str();
@@ -167,9 +167,9 @@ int main() {
         {Here, None, false, L, DataChoice::Nothing},   {Here, None, true, L, DataChoice::Nothing},
         {Here, Here, false, L, DataChoice::Both},      {Here, Here, true, L, DataChoice::Nothing},
         {Here, Unread, false, L, DataChoice::Both},    {Here, Unread, true, L, DataChoice::Nothing},
-        {Unread, None, false, L, DataChoice::Nothing}, {Unread, None, true, L, DataChoice::Nothing},
-        {Unread, Here, false, L, DataChoice::Both},    {Unread, Here, true, L, DataChoice::Nothing},
-        {Unread, Unread, false, L, DataChoice::Both},  {Unread, Unread, true, L, DataChoice::Nothing},
+        {Unread, None, false, L, DataChoice::ReadOnly}, {Unread, None, true, L, DataChoice::ReadOnly},
+        {Unread, Here, false, L, DataChoice::ReadOnly}, {Unread, Here, true, L, DataChoice::ReadOnly},
+        {Unread, Unread, false, L, DataChoice::ReadOnly}, {Unread, Unread, true, L, DataChoice::ReadOnly},
     };
     const bool root = geteuid() == 0;
     if (root) std::printf("NOTCHECKED: folders without permission (running as root)\n");
@@ -209,7 +209,11 @@ int main() {
             fs::permissions(i.launcher, fs::perms::owner_all);
             Install::Saves(i.launcher);
             fs::permissions(i.launcher, fs::perms::owner_read | fs::perms::owner_exec);
-            i.Is("it can't be written but has saves", L, old ? DataChoice::Both : DataChoice::Nothing);
+            i.Is("it can't be written but has saves", L, DataChoice::ReadOnly);
+            fs::permissions(i.launcher, fs::perms::owner_all);
+            fs::permissions(i.launcher / "hdd", fs::perms::owner_read | fs::perms::owner_exec);
+            i.Is("only its hdd can't be written", L, DataChoice::ReadOnly);
+            fs::permissions(i.launcher / "hdd", fs::perms::owner_all);
             fs::permissions(i.launcher, fs::perms::owner_all);
         }
         Install i;
@@ -300,6 +304,28 @@ int main() {
         i.Is("one start without the launcher, nothing saved", L, DataChoice::Nothing);
         Install::Saves(i.program);
         i.Is("one start without the launcher, saved there", L, DataChoice::Both);
+    }
+    {
+        Install i;
+        Check("0.1.4 copies them", OldCopy(i.program, i.launcher, [] {}) == 1);
+        Put(i.launcher / ".copied-from-program-folder", "");
+        i.Is("the marker is empty (no room for it): 0.1.4 played on in the older folder", L, DataChoice::Both);
+    }
+    {
+        // stopped between two renames: hdd has its name, the profiles do not
+        Install i;
+        Put(i.program / "profiles/Kim/E/UDATA/45530011/42A1/game00.dat", "k");
+        fs::copy(i.program / "hdd", i.launcher / "hdd", fs::copy_options::recursive);
+        fs::copy(i.program / "profiles", i.launcher / "profiles.copying", fs::copy_options::recursive);
+        i.Is("a set renamed only in part: the older, whole one", P, DataChoice::Both);
+        i.Marker();
+        i.Is("  with the marker: the launcher's", L, DataChoice::Nothing);
+    }
+    {
+        Install i;
+        Check("0.1.4 copies them", OldCopy(i.program, i.launcher, [] {}) == 1);
+        Put(i.program / app::kPlayedBeside, "launcher out");
+        i.Is("played beside the program while the launcher's folder was away", L, DataChoice::Both);
     }
     // ---- moved by hand, links, leftovers
     {

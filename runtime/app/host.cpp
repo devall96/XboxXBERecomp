@@ -117,31 +117,35 @@ void TellOldSaves(bool dialog) {
     auto wide = [](const std::filesystem::path& p) { return platform::Wide(p.string()); };
     const std::wstring old = wide(ExeDir()), launcher = wide(g_launcher_dir);
     const std::wstring untouched = L"\n\nNothing was moved or changed.";
-    const std::wstring swap = L" If your progress is missing, close the game, keep a copy of both folders, then replace the "
-                              L"folder \"hdd\" in the first one with the \"hdd\" from the second.";
+    const std::wstring keep = L" If your progress is missing, open both folders to compare them, and delete neither.";
     std::wstring text;
     std::string kind;
     switch (g_tell) {
         case DataChoice::OldInUse:
             kind = "old in use";
             text = L"Your saves are still in the game's older folder. The game goes on using them there:\n" + old + untouched +
-                   L"\n\nBefore you uninstall the game in RecompLauncher, copy that folder's \"hdd\" somewhere safe.";
+                   L"\n\nBefore you uninstall the game in RecompLauncher, copy that folder somewhere safe.";
             break;
         case DataChoice::Both:
             kind = "both";
-            text = L"There are saves in two folders. The game uses the ones in:\n" + launcher + L"\n\nThe others are in:\n" +
-                   old + untouched + swap;
+            text = L"There are saves in two folders. The game uses the ones in:\n" + wide(used) + L"\n\nThe others are in:\n" +
+                   (used == g_launcher_dir ? old : launcher) + untouched + keep;
             break;
         case DataChoice::OnlyOld:
             kind = "only old";
             text = L"The game keeps its saves in this folder, which has none yet:\n" + launcher +
-                   L"\n\nThere are saves it does not use in:\n" + old + untouched + swap;
+                   L"\n\nThere are saves it does not use in:\n" + old + untouched + keep;
             break;
         case DataChoice::LauncherOut:
             kind = "launcher out";
             text = L"RecompLauncher's data folder for the game can't be used:\n" + launcher +
                    L"\n\nCheck that its drive is connected and that you may write there. Until then the game keeps its "
                    L"saves in:\n" + wide(used);
+            break;
+        case DataChoice::ReadOnly:
+            kind = "read only";
+            text = L"The game can't write to the folder your saves are in, so nothing you play now will be saved:\n" + launcher +
+                   L"\n\nMake that folder writable, then start the game again. The saves in it were not changed.";
             break;
         case DataChoice::Nothing: {
             // the AppImage started by itself keeps its data in the player's home folder
@@ -155,12 +159,15 @@ void TellOldSaves(bool dialog) {
     }
     LOGR("saves: %s; in use: %s, launcher's: %s, beside the program: %s", kind.c_str(), used.string().c_str(),
          g_launcher_dir.string().c_str(), ExeDir().string().c_str());
-    // once for each kind, and only when it was really shown
+    // what is played now stays there when the launcher's folder is back: said then
+    if (dialog && g_tell == DataChoice::LauncherOut && used == ExeDir()) std::ofstream(used / kPlayedBeside) << kind << '\n';
+    // once for each kind, and only when it was really shown (nothing can be saved: at every start)
     const std::filesystem::path note = used / ".old-saves-told";
     std::string told;
     std::getline(std::ifstream(note), told);
-    if (!dialog || told == kind) return;
-    if (platform::Message(kGame.short_title, text, false)) std::ofstream(note) << kind << '\n';
+    const bool always = g_tell == DataChoice::ReadOnly;
+    if (!dialog || (told == kind && !always)) return;
+    if (platform::Message(kGame.short_title, text, false) && !always) std::ofstream(note) << kind << '\n';
 #else
     (void)dialog;
 #endif

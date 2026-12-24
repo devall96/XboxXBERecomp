@@ -3,8 +3,9 @@
 // a marker; nothing is copied any more, and a copy that never finished left the saves where they were.
 //
 // The rule: the launcher's folder, unless it has no saves and the older one does. 0.1.4 gave a copied disk its name only
-// when every copy was complete, so saves in the launcher's folder are never half ones: a whole copy, or played since.
-// The marker decides nothing but whether the player needs to be told about a second set, so losing it hides no saves.
+// when every copy was complete, so a disk in the launcher's folder is never a half one: a whole copy, or played since.
+// Only a start stopped between two renames leaves part of a set there, with the rest still named *.copying. With saves in
+// both, the marker only says whether the player needs to be told, so losing it hides no saves.
 //
 // Only looks, never writes.
 #pragma once
@@ -87,28 +88,49 @@ inline bool HasSaves(const std::filesystem::path& dir, const std::filesystem::pa
     return NamesSaveFolder(dir / "settings.toml") && !same("settings.toml");
 }
 
+// 0.1.4's copy was stopped before every part had its name
+inline bool CopyCutOff(const std::filesystem::path& launcher) {
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(launcher, ec), end; !ec && it != end; it.increment(ec))
+        if (it->path().extension() == ".copying") return true;
+    return false;
+}
+
 struct DataChoice {
     bool launcher;  // else the folder the game uses without a launcher
     enum Tell {
         Nothing,
         OldInUse,     // the saves are in the older folder only, and it stays in use
-        Both,         // saves in both, and nothing says that the older ones were copied: the launcher's are used
+        Both,         // saves in both, and nothing says that the other ones were copied
         OnlyOld,      // saves in the older folder only, but the launcher's is used: the marker, or no writing there
         LauncherOut,  // the launcher's folder can't be used
+        ReadOnly,     // it has the saves, but can't be written: nothing played is saved
     } tell;
 };
+
+// left beside the program by a start that had to play there because the launcher's folder was away (TellOldSaves)
+inline constexpr const char* kPlayedBeside = ".launcher-folder-was-away";
 
 inline DataChoice ChooseData(const std::filesystem::path& program, const std::filesystem::path& launcher) {
     namespace fs = std::filesystem;
     std::error_code ec;
     if (fs::equivalent(program, launcher, ec)) return {true, DataChoice::Nothing};
     if (access(launcher.c_str(), R_OK | X_OK) != 0) return {false, DataChoice::LauncherOut};
-    const bool marker = fs::exists(launcher / ".copied-from-program-folder", ec);
+    auto writable = [](const fs::path& p) { return access(p.c_str(), R_OK | W_OK | X_OK) == 0; };
+    // a complete copy, and nothing played in the older folder since. An empty marker is one the full disk had no room
+    // for: 0.1.4 went on in the older folder then
+    const auto size = fs::file_size(launcher / ".copied-from-program-folder", ec);
+    const bool marker = !ec && size > 0 && !fs::exists(program / kPlayedBeside, ec);
     const bool old = HasSaves(program, &launcher);
-    if (HasSaves(launcher)) return {true, old && !marker ? DataChoice::Both : DataChoice::Nothing};
-    if (access(launcher.c_str(), W_OK) != 0) return {false, DataChoice::LauncherOut};
+    if (HasSaves(launcher)) {
+        if (old && !marker && CopyCutOff(launcher) && writable(program)) return {false, DataChoice::Both};
+        if (!writable(launcher) || (fs::exists(launcher / "hdd", ec) && !writable(launcher / "hdd")))
+            return {true, DataChoice::ReadOnly};
+        return {true, old && !marker ? DataChoice::Both : DataChoice::Nothing};
+    }
+    if (!writable(launcher)) return {false, DataChoice::LauncherOut};
     if (!old) return {true, DataChoice::Nothing};
-    if (marker || access(program.c_str(), R_OK | W_OK | X_OK) != 0) return {true, DataChoice::OnlyOld};
+    if (marker || !writable(program)) return {true, DataChoice::OnlyOld};
     return {false, DataChoice::OldInUse};
 }
 
